@@ -1,8 +1,12 @@
 #include "WebServer.h"
 #include <ArduinoJson.h>
+#include "OTAManager.h"
 
 // External function to trigger WiFi reconnection (defined in main.cpp)
 extern void notifyWiFiCredentialsChanged();
+
+// External OTA manager (defined in main.cpp)
+extern OTAManager otaManager;
 
 // HTML content stored in PROGMEM to save RAM
 static const char INDEX_HTML[] PROGMEM = R"rawliteral(
@@ -84,6 +88,25 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <h2>Time Sync</h2>
       <button onclick="syncTime()">Sync from Browser</button>
     </div>
+    <div class="card">
+      <h2>System</h2>
+      <div class="status-grid">
+        <div class="status-item">
+          <span class="label">Firmware</span>
+          <span id="fw-version" class="value">--</span>
+        </div>
+        <div class="status-item">
+          <span class="label">Build</span>
+          <span id="fw-build" class="value">--</span>
+        </div>
+        <div class="status-item">
+          <span class="label">Free Memory</span>
+          <span id="free-heap" class="value">--</span>
+        </div>
+      </div>
+      <a href="/update" class="btn-link">Firmware Update</a>
+      <button onclick="reboot()" class="btn-danger">Reboot</button>
+    </div>
   </div>
   <script>
     function api(method, path, body) {
@@ -152,7 +175,23 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
         second: now.getSeconds()
       }).then(() => refreshStatus());
     }
+    function loadSystemInfo() {
+      api('GET', '/update/status').then(d => {
+        if (d.version) document.getElementById('fw-version').textContent = 'v' + d.version;
+        if (d.buildDate) document.getElementById('fw-build').textContent = d.buildDate;
+        if (d.freeHeap) document.getElementById('free-heap').textContent = Math.round(d.freeHeap / 1024) + ' KB';
+      }).catch(e => console.error('System info error:', e));
+    }
+    function reboot() {
+      if (confirm('Are you sure you want to reboot?')) {
+        api('POST', '/reboot').then(() => {
+          alert('Rebooting...');
+          setTimeout(() => location.reload(), 5000);
+        });
+      }
+    }
     loadConfig();
+    loadSystemInfo();
     refreshStatus();
     setInterval(refreshStatus, 5000);
   </script>
@@ -175,6 +214,8 @@ void ClockWebServer::begin() {
   _server.on("/wifi/scan", HTTP_OPTIONS, [this]() { handleOptions(); });
   _server.on("/time", HTTP_OPTIONS, [this]() { handleOptions(); });
   _server.on("/reboot", HTTP_OPTIONS, [this]() { handleOptions(); });
+  _server.on("/update", HTTP_OPTIONS, [this]() { handleOptions(); });
+  _server.on("/update/status", HTTP_OPTIONS, [this]() { handleOptions(); });
 
   // Static files
   _server.on("/", HTTP_GET, [this]() { handleRoot(); });
@@ -202,6 +243,33 @@ void ClockWebServer::begin() {
   _server.on("/time", HTTP_GET, [this]() { handleGetTime(); });
   _server.on("/time", HTTP_POST, [this]() { handlePostTime(); });
   _server.on("/reboot", HTTP_POST, [this]() { handlePostReboot(); });
+
+  // OTA update endpoints
+  _server.on("/update", HTTP_GET, [this]() { handleUpdate(); });
+  _server.on("/update/status", HTTP_GET, [this]() { handleUpdateStatus(); });
+  _server.on("/update", HTTP_POST, [this]() { handleUpdateUpload(); },
+    [this]() {
+      // File upload handler - called for each chunk
+      HTTPUpload& upload = _server.upload();
+      if (upload.status == UPLOAD_FILE_START) {
+        Serial.printf("[OTA] Upload start: %s\n", upload.filename.c_str());
+        if (!otaManager.beginUpdate(upload.totalSize > 0 ? upload.totalSize : 1024 * 1024)) {
+          Serial.println(F("[OTA] Begin failed"));
+        }
+      } else if (upload.status == UPLOAD_FILE_WRITE) {
+        if (!otaManager.writeUpdate(upload.buf, upload.currentSize)) {
+          Serial.println(F("[OTA] Write failed"));
+        }
+      } else if (upload.status == UPLOAD_FILE_END) {
+        if (otaManager.endUpdate()) {
+          Serial.println(F("[OTA] Upload complete"));
+        }
+      } else if (upload.status == UPLOAD_FILE_ABORTED) {
+        otaManager.abortUpdate();
+        Serial.println(F("[OTA] Upload aborted"));
+      }
+    }
+  );
 
   // 404 handler
   _server.onNotFound([this]() { handleNotFound(); });
@@ -276,6 +344,10 @@ button:hover { background: #ff6b6b; }
 button:active { transform: scale(0.98); }
 .btn-secondary { background: #0f3460; }
 .btn-secondary:hover { background: #1a4a7a; }
+.btn-danger { background: #dc3545; }
+.btn-danger:hover { background: #c82333; }
+.btn-link { display: block; text-align: center; padding: 0.75rem; background: #0f3460; color: #fff; text-decoration: none; border-radius: 4px; margin-top: 0.5rem; }
+.btn-link:hover { background: #1a4a7a; }
 )rawliteral";
   _server.send_P(200, "text/css", CSS);
 }
@@ -772,4 +844,186 @@ void ClockWebServer::handleSetup() {
 void ClockWebServer::handleCaptivePortal() {
   _server.sendHeader("Location", "/setup", true);
   _server.send(302, "text/plain", "Redirecting to setup...");
+}
+
+// Update page HTML
+static const char UPDATE_HTML[] PROGMEM = R"rawliteral(
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Firmware Update</title>
+  <link rel="stylesheet" href="/styles.css">
+  <style>
+    .progress-container { background: #0f3460; border-radius: 8px; height: 24px; margin: 1rem 0; overflow: hidden; }
+    .progress-bar { background: linear-gradient(135deg, #e94560 0%, #ff6b6b 100%); height: 100%; width: 0%; transition: width 0.3s; display: flex; align-items: center; justify-content: center; color: white; font-weight: bold; }
+    .version-info { font-size: 0.875rem; color: #888; margin-top: 0.5rem; }
+    .file-input { display: none; }
+    .file-label { display: block; padding: 1rem; border: 2px dashed #0f3460; border-radius: 8px; text-align: center; cursor: pointer; margin-bottom: 1rem; transition: border-color 0.2s; }
+    .file-label:hover { border-color: #e94560; }
+    .file-label.selected { border-color: #4ecca3; background: rgba(78, 204, 163, 0.1); }
+    .status-message { padding: 0.75rem; border-radius: 6px; margin-top: 1rem; display: none; }
+    .status-message.success { display: block; background: rgba(78, 204, 163, 0.2); border: 1px solid #4ecca3; }
+    .status-message.error { display: block; background: rgba(255, 107, 107, 0.2); border: 1px solid #ff6b6b; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Firmware Update</h1>
+    <div class="card">
+      <h2>Current Version</h2>
+      <div class="status-grid">
+        <div class="status-item">
+          <span class="label">Version</span>
+          <span id="version" class="value">--</span>
+        </div>
+        <div class="status-item">
+          <span class="label">Build Date</span>
+          <span id="build-date" class="value">--</span>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Upload Firmware</h2>
+      <form id="upload-form" enctype="multipart/form-data">
+        <label class="file-label" id="file-label">
+          <input type="file" name="firmware" id="firmware" class="file-input" accept=".bin">
+          <span id="file-text">Click to select firmware file (.bin)</span>
+        </label>
+        <div class="progress-container">
+          <div class="progress-bar" id="progress-bar">0%</div>
+        </div>
+        <button type="submit" id="upload-btn">Upload Firmware</button>
+      </form>
+      <div id="status-msg" class="status-message"></div>
+      <p class="version-info">Select a .bin firmware file to upload. The device will reboot automatically after a successful update.</p>
+    </div>
+    <div class="card">
+      <h2>Navigation</h2>
+      <button onclick="location.href='/'" class="btn-secondary">Main Dashboard</button>
+      <button onclick="location.href='/setup'" class="btn-secondary">WiFi Setup</button>
+    </div>
+  </div>
+  <script>
+    function loadVersion() {
+      fetch('/update/status').then(r => r.json()).then(d => {
+        document.getElementById('version').textContent = d.version || '--';
+        document.getElementById('build-date').textContent = d.buildDate || '--';
+      }).catch(e => console.error('Version error:', e));
+    }
+    document.getElementById('firmware').addEventListener('change', function(e) {
+      const label = document.getElementById('file-label');
+      const text = document.getElementById('file-text');
+      if (this.files.length > 0) {
+        const file = this.files[0];
+        text.textContent = file.name + ' (' + Math.round(file.size / 1024) + ' KB)';
+        label.classList.add('selected');
+      } else {
+        text.textContent = 'Click to select firmware file (.bin)';
+        label.classList.remove('selected');
+      }
+    });
+    document.getElementById('upload-form').addEventListener('submit', function(e) {
+      e.preventDefault();
+      const fileInput = document.getElementById('firmware');
+      if (!fileInput.files.length) {
+        alert('Please select a firmware file');
+        return;
+      }
+      const file = fileInput.files[0];
+      if (!file.name.endsWith('.bin')) {
+        alert('Please select a .bin firmware file');
+        return;
+      }
+      const formData = new FormData();
+      formData.append('firmware', file);
+      const progressBar = document.getElementById('progress-bar');
+      const statusMsg = document.getElementById('status-msg');
+      const uploadBtn = document.getElementById('upload-btn');
+      uploadBtn.disabled = true;
+      uploadBtn.textContent = 'Uploading...';
+      statusMsg.className = 'status-message';
+      statusMsg.style.display = 'none';
+      const xhr = new XMLHttpRequest();
+      xhr.upload.addEventListener('progress', function(e) {
+        if (e.lengthComputable) {
+          const pct = Math.round((e.loaded / e.total) * 100);
+          progressBar.style.width = pct + '%';
+          progressBar.textContent = pct + '%';
+        }
+      });
+      xhr.addEventListener('load', function() {
+        uploadBtn.disabled = false;
+        uploadBtn.textContent = 'Upload Firmware';
+        if (xhr.status === 200) {
+          statusMsg.className = 'status-message success';
+          statusMsg.textContent = 'Firmware uploaded successfully! Device is rebooting...';
+          setTimeout(function() { location.reload(); }, 10000);
+        } else {
+          statusMsg.className = 'status-message error';
+          try {
+            const resp = JSON.parse(xhr.responseText);
+            statusMsg.textContent = 'Upload failed: ' + (resp.error || 'Unknown error');
+          } catch(e) {
+            statusMsg.textContent = 'Upload failed: ' + xhr.statusText;
+          }
+        }
+      });
+      xhr.addEventListener('error', function() {
+        uploadBtn.disabled = false;
+        uploadBtn.textContent = 'Upload Firmware';
+        statusMsg.className = 'status-message error';
+        statusMsg.textContent = 'Upload failed: Network error';
+      });
+      xhr.open('POST', '/update');
+      xhr.send(formData);
+    });
+    loadVersion();
+  </script>
+</body>
+</html>
+)rawliteral";
+
+// GET /update - Firmware update page
+void ClockWebServer::handleUpdate() {
+  _server.send_P(200, "text/html", UPDATE_HTML);
+}
+
+// POST /update - Handle firmware upload response
+void ClockWebServer::handleUpdateUpload() {
+  OTAState state = otaManager.getState();
+
+  if (state == ROTHKO_OTA_SUCCESS) {
+    sendOK("Firmware uploaded successfully. Rebooting...");
+    delay(500);
+    ESP.restart();
+  } else if (state == ROTHKO_OTA_ERROR) {
+    sendError(500, otaManager.getErrorString());
+  } else {
+    sendError(500, "Update incomplete");
+  }
+}
+
+// GET /update/status - OTA update status
+void ClockWebServer::handleUpdateStatus() {
+  StaticJsonDocument<256> doc;
+
+  doc["version"] = OTAManager::getFirmwareVersion();
+  doc["buildDate"] = OTAManager::getBuildDate();
+  doc["state"] = (int)otaManager.getState();
+  doc["progress"] = otaManager.getProgress();
+
+  if (otaManager.getState() == ROTHKO_OTA_ERROR) {
+    doc["error"] = otaManager.getErrorString();
+  }
+
+  // Free space info
+  doc["freeSpace"] = ESP.getFreeSketchSpace();
+  doc["sketchSize"] = ESP.getSketchSize();
+  doc["freeHeap"] = ESP.getFreeHeap();
+
+  String json;
+  serializeJson(doc, json);
+  sendJSON(200, json);
 }

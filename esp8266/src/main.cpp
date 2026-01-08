@@ -4,12 +4,14 @@
 #include "ConfigManager.h"
 #include "SerialBridge.h"
 #include "WebServer.h"
+#include "OTAManager.h"
 
 // Global instances
 ConfigManager configManager;
 SerialBridge serialBridge;
 ClockWebServer* webServer = nullptr;
 DNSServer dnsServer;
+OTAManager otaManager;
 
 // AP mode configuration
 static const char* AP_PASSWORD = "nixieclock";
@@ -80,6 +82,9 @@ void setup() {
   webServer = new ClockWebServer(configManager, serialBridge, 80);
   webServer->begin();
 
+  // Initialize OTA updates
+  otaManager.begin(apSSID, nullptr);  // Use AP name as OTA hostname, no password
+
   // Check AVR connection and sync config
   if (serialBridge.ping()) {
     Serial.println(F("[Main] AVR connection OK"));
@@ -99,6 +104,9 @@ void loop() {
 
   // Handle web server requests
   webServer->handleClient();
+
+  // Handle OTA updates (ArduinoOTA)
+  otaManager.handle();
 
   // Check WiFi connection status periodically
   checkWiFiStatus();

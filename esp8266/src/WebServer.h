@@ -42,6 +42,11 @@ private:
   void handleSetup();
   void handleCaptivePortal();
 
+  // Route handlers - OTA update
+  void handleUpdate();
+  void handleUpdateUpload();
+  void handleUpdateStatus();
+
   // Route handlers - Static files
   void handleRoot();
   void handleCSS();
