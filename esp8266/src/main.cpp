@@ -34,6 +34,11 @@ static unsigned long lastWiFiAttempt = 0;
 static const unsigned long WIFI_RETRY_INTERVAL = 30000;  // 30 seconds
 static bool wifiCredentialsChanged = false;  // Flag set when credentials change
 
+// AP auto-disable when connected to WiFi
+static bool apActive = false;
+static unsigned long connectedTime = 0;
+static const unsigned long AP_SHUTDOWN_DELAY = 60000;  // 60 seconds after WiFi connect
+
 // WiFi event handlers (stored to prevent deallocation)
 WiFiEventHandler stationConnectedHandler;
 WiFiEventHandler stationDisconnectedHandler;
@@ -133,6 +138,7 @@ void setupAP() {
   // Configure AP
   WiFi.softAPConfig(AP_IP, AP_GATEWAY, AP_SUBNET);
   WiFi.softAP(apSSID, AP_PASSWORD);
+  apActive = true;
 
   // Start captive portal DNS - redirect all domains to our IP
   dnsServer.start(DNS_PORT, "*", AP_IP);
@@ -182,7 +188,14 @@ void checkWiFiStatus() {
       break;
 
     case WIFI_STATE_CONNECTED:
-      // Event handler will set state to DISCONNECTED if connection drops
+      // Auto-disable AP after delay when connected to WiFi
+      if (apActive && (millis() - connectedTime > AP_SHUTDOWN_DELAY)) {
+        Serial.println(F("[WiFi] Connected to network - disabling AP for security"));
+        WiFi.softAPdisconnect(true);
+        dnsServer.stop();
+        apActive = false;
+        WiFi.mode(WIFI_STA);  // Switch to station-only mode
+      }
       break;
 
     case WIFI_STATE_DISCONNECTED:
@@ -259,6 +272,16 @@ void onWiFiDisconnect(const WiFiEventStationModeDisconnected& event) {
   if (wifiState == WIFI_STATE_CONNECTED) {
     wifiState = WIFI_STATE_DISCONNECTED;
     lastWiFiAttempt = millis();  // Start retry timer
+
+    // Re-enable AP for recovery if it was disabled
+    if (!apActive) {
+      Serial.println(F("[WiFi] Re-enabling AP for recovery"));
+      WiFi.mode(WIFI_AP_STA);
+      WiFi.softAPConfig(AP_IP, AP_GATEWAY, AP_SUBNET);
+      WiFi.softAP(apSSID, AP_PASSWORD);
+      dnsServer.start(DNS_PORT, "*", AP_IP);
+      apActive = true;
+    }
   }
 }
 
@@ -271,6 +294,7 @@ void onWiFiGotIP(const WiFiEventStationModeGotIP& event) {
   Serial.println(event.gw);
 
   wifiState = WIFI_STATE_CONNECTED;
+  connectedTime = millis();  // Start AP shutdown timer
 }
 
 // Called from web server when credentials are updated
