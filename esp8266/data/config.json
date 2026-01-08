@@ -1,0 +1,13 @@
+{
+  "wifi": {
+    "ssid": "",
+    "password": ""
+  },
+  "brightness": 255,
+  "nightMode": {
+    "startHour": 22,
+    "endHour": 6,
+    "dim": 128
+  },
+  "animationProfile": "FULL"
+}
