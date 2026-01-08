@@ -243,6 +243,12 @@ void ClockWebServer::begin() {
   _server.on("/time", HTTP_GET, [this]() { handleGetTime(); });
   _server.on("/time", HTTP_POST, [this]() { handlePostTime(); });
   _server.on("/reboot", HTTP_POST, [this]() { handlePostReboot(); });
+  _server.on("/reset", HTTP_POST, [this]() { handlePostFactoryReset(); });
+  _server.on("/sync", HTTP_GET, [this]() { handleGetSync(); });
+  _server.on("/health", HTTP_GET, [this]() { handleGetHealth(); });
+  _server.on("/reset", HTTP_OPTIONS, [this]() { handleOptions(); });
+  _server.on("/sync", HTTP_OPTIONS, [this]() { handleOptions(); });
+  _server.on("/health", HTTP_OPTIONS, [this]() { handleOptions(); });
 
   // OTA update endpoints
   _server.on("/update", HTTP_GET, [this]() { handleUpdate(); });
@@ -682,6 +688,119 @@ void ClockWebServer::handlePostReboot() {
   sendOK("Rebooting...");
   delay(500);
   ESP.restart();
+}
+
+void ClockWebServer::handlePostFactoryReset() {
+  sendCORSHeaders();
+
+  Serial.println(F("[Config] Factory reset requested"));
+
+  // Reset configuration to defaults
+  _config.resetToDefaults();
+  _config.save();
+
+  // Clear any stored WiFi credentials from ESP flash
+  WiFi.disconnect(true);  // true = erase stored credentials
+
+  sendOK("Factory reset complete. Rebooting...");
+  delay(500);
+  ESP.restart();
+}
+
+void ClockWebServer::handleGetHealth() {
+  sendCORSHeaders();
+
+  StaticJsonDocument<384> doc;
+
+  // Memory info
+  doc["heap"]["free"] = ESP.getFreeHeap();
+  doc["heap"]["fragmentation"] = ESP.getHeapFragmentation();
+  doc["heap"]["maxFreeBlock"] = ESP.getMaxFreeBlockSize();
+
+  // Flash info
+  doc["flash"]["size"] = ESP.getFlashChipRealSize();
+  doc["flash"]["speed"] = ESP.getFlashChipSpeed();
+  doc["flash"]["freeSketch"] = ESP.getFreeSketchSpace();
+  doc["flash"]["sketchSize"] = ESP.getSketchSize();
+
+  // System info
+  doc["system"]["chipId"] = String(ESP.getChipId(), HEX);
+  doc["system"]["cpuFreq"] = ESP.getCpuFreqMHz();
+  doc["system"]["resetReason"] = ESP.getResetReason();
+  doc["system"]["uptime"] = millis() / 1000;
+
+  // WiFi info
+  doc["wifi"]["connected"] = (WiFi.status() == WL_CONNECTED);
+  doc["wifi"]["rssi"] = WiFi.RSSI();
+  doc["wifi"]["ssid"] = WiFi.SSID();
+  doc["wifi"]["ip"] = WiFi.localIP().toString();
+  doc["wifi"]["apClients"] = WiFi.softAPgetStationNum();
+
+  // Firmware info
+  doc["firmware"]["version"] = OTAManager::getFirmwareVersion();
+  doc["firmware"]["buildDate"] = OTAManager::getBuildDate();
+
+  String json;
+  serializeJson(doc, json);
+  sendJSON(200, json);
+}
+
+void ClockWebServer::handleGetSync() {
+  sendCORSHeaders();
+
+  // Get current time from NTP if WiFi connected
+  if (WiFi.status() != WL_CONNECTED) {
+    sendError(503, "Not connected to WiFi");
+    return;
+  }
+
+  // Configure NTP
+  configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+
+  // Wait for NTP sync (up to 10 seconds)
+  Serial.println(F("[NTP] Waiting for time sync..."));
+  time_t now = 0;
+  int retries = 0;
+  while (now < 1000000000 && retries < 20) {
+    delay(500);
+    time(&now);
+    retries++;
+  }
+
+  if (now < 1000000000) {
+    sendError(504, "NTP sync timeout");
+    return;
+  }
+
+  // Convert to local time
+  struct tm timeinfo;
+  gmtime_r(&now, &timeinfo);
+
+  // Send time to AVR
+  char cmd[64];
+  snprintf(cmd, sizeof(cmd), "SET_TIME %d %d %d %d %d %d",
+           timeinfo.tm_year + 1900,
+           timeinfo.tm_mon + 1,
+           timeinfo.tm_mday,
+           timeinfo.tm_hour,
+           timeinfo.tm_min,
+           timeinfo.tm_sec);
+
+  String response = _bridge.sendCommand(cmd);
+
+  StaticJsonDocument<256> doc;
+  doc["synced"] = true;
+  doc["time"]["year"] = timeinfo.tm_year + 1900;
+  doc["time"]["month"] = timeinfo.tm_mon + 1;
+  doc["time"]["day"] = timeinfo.tm_mday;
+  doc["time"]["hour"] = timeinfo.tm_hour;
+  doc["time"]["minute"] = timeinfo.tm_min;
+  doc["time"]["second"] = timeinfo.tm_sec;
+  doc["avrResponse"] = response;
+
+  String json;
+  serializeJson(doc, json);
+  sendJSON(200, json);
 }
 
 // Setup page HTML for WiFi configuration

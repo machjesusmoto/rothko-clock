@@ -452,6 +452,113 @@ pio run -t upload --upload-port 192.168.x.x
 
 ---
 
+### System Endpoints
+
+#### GET /health
+
+Get comprehensive system health and diagnostics.
+
+**Request**:
+```http
+GET /health HTTP/1.1
+Host: 192.168.x.x
+```
+
+**Response**:
+```json
+{
+  "heap": {
+    "free": 32000,
+    "fragmentation": 5,
+    "maxFreeBlock": 28000
+  },
+  "flash": {
+    "size": 4194304,
+    "speed": 40000000,
+    "freeSketch": 524288,
+    "sketchSize": 420000
+  },
+  "system": {
+    "chipId": "a1b2c3",
+    "cpuFreq": 80,
+    "resetReason": "Software/System restart",
+    "uptime": 3600
+  },
+  "wifi": {
+    "connected": true,
+    "rssi": -65,
+    "ssid": "MyNetwork",
+    "ip": "192.168.1.100",
+    "apClients": 0
+  },
+  "firmware": {
+    "version": "1.0.0",
+    "buildDate": "Jan  7 2026 14:30:00"
+  }
+}
+```
+
+---
+
+#### GET /sync
+
+Synchronize time via NTP (requires WiFi connection).
+
+**Request**:
+```http
+GET /sync HTTP/1.1
+Host: 192.168.x.x
+```
+
+**Response** (success):
+```json
+{
+  "synced": true,
+  "time": {
+    "year": 2026,
+    "month": 1,
+    "day": 7,
+    "hour": 14,
+    "minute": 30,
+    "second": 0
+  },
+  "avrResponse": "OK"
+}
+```
+
+**Response** (error - not connected):
+```json
+{
+  "error": "Not connected to WiFi"
+}
+```
+
+---
+
+#### POST /reset
+
+Factory reset - clears all configuration and WiFi credentials.
+
+**Request**:
+```http
+POST /reset HTTP/1.1
+Host: 192.168.x.x
+```
+
+**Response**:
+```json
+{
+  "ok": "Factory reset complete. Rebooting..."
+}
+```
+
+**Warning**: This will:
+- Reset all settings to defaults
+- Clear stored WiFi credentials
+- Reboot the device
+
+---
+
 ## OTA Partition Requirements
 
 ### Flash Layout (ESP-12E/F with 4MB flash)
@@ -515,6 +622,9 @@ pio run -t upload --upload-port 192.168.x.x
 | `/wifi/scan` | GET | Scan available networks |
 | `/wifi` | POST | Configure WiFi credentials |
 | `/config` | GET | Full configuration |
+| `/health` | GET | System diagnostics |
+| `/sync` | GET | NTP time sync |
+| `/reset` | POST | Factory reset |
 | `/reboot` | POST | Reboot device |
 
 ### Curl Examples
@@ -559,4 +669,13 @@ curl -X POST -H "Content-Type: application/json" \
 
 # Reboot device
 curl -X POST http://192.168.x.x/reboot
+
+# Check system health
+curl http://192.168.x.x/health
+
+# Sync time from NTP
+curl http://192.168.x.x/sync
+
+# Factory reset (WARNING: clears all settings)
+curl -X POST http://192.168.x.x/reset
 ```

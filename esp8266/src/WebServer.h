@@ -37,6 +37,9 @@ private:
   void handleGetTime();
   void handlePostTime();
   void handlePostReboot();
+  void handlePostFactoryReset();
+  void handleGetSync();
+  void handleGetHealth();
 
   // Route handlers - Setup pages
   void handleSetup();
