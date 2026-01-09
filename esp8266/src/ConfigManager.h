@@ -4,6 +4,9 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 
+// Number of tubes in the display
+#define TUBE_COUNT 6
+
 // Configuration structure matching data-model.md
 struct ClockConfig {
   // WiFi credentials
@@ -18,8 +21,17 @@ struct ClockConfig {
   uint8_t nightEndHour;      // 0-23
   uint8_t nightDim;          // 0-255 (multiplier)
 
-  // Animation profile: "FULL" or "MINIMAL"
-  String animationProfile;
+  // Animation settings (expanded for 002-expanded-animations)
+  String animationProfile;   // "FULL", "MINIMAL", "SUBTLE", "DRAMATIC", "SILENT"
+  uint8_t animationSpeed;    // 50-200 (percentage, 100 = normal)
+  bool crossfadeEnabled;     // Enable smooth crossfade digit transitions
+
+  // Anti-poisoning settings
+  bool antiPoisonEnabled;    // Enable cathode anti-poisoning routine
+  uint16_t antiPoisonIntervalMin;  // Interval between runs in minutes (15-1440)
+
+  // Per-tube animation profiles (H10, H1, M10, M1, S10, S1)
+  String tubeProfiles[TUBE_COUNT];  // "GLOBAL" or specific profile name
 };
 
 class ConfigManager {
@@ -49,6 +61,12 @@ public:
   void setNightMode(uint8_t startHour, uint8_t endHour, uint8_t dim);
   void setAnimationProfile(const String& profile);
   void setWiFiCredentials(const String& ssid, const String& password);
+
+  // Animation setters (002-expanded-animations)
+  void setAnimationSpeed(uint8_t speed);
+  void setCrossfadeEnabled(bool enabled);
+  void setAntiPoison(bool enabled, uint16_t intervalMinutes);
+  void setTubeProfile(uint8_t tubeIndex, const String& profile);
 
 private:
   ClockConfig _config;

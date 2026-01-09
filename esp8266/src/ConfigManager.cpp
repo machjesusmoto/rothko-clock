@@ -15,7 +15,20 @@ void ConfigManager::applyDefaults() {
   _config.nightStartHour = 22;
   _config.nightEndHour = 6;
   _config.nightDim = 128;
+
+  // Animation defaults (002-expanded-animations)
   _config.animationProfile = "FULL";
+  _config.animationSpeed = 100;         // Normal speed
+  _config.crossfadeEnabled = false;
+
+  // Anti-poisoning defaults
+  _config.antiPoisonEnabled = true;     // Enabled by default for tube protection
+  _config.antiPoisonIntervalMin = 60;   // 60 minutes default
+
+  // Per-tube profiles default to GLOBAL
+  for (uint8_t i = 0; i < TUBE_COUNT; i++) {
+    _config.tubeProfiles[i] = "GLOBAL";
+  }
 }
 
 bool ConfigManager::begin() {
@@ -53,8 +66,8 @@ bool ConfigManager::load() {
     return false;
   }
 
-  // Use StaticJsonDocument for predictable memory (512 bytes per research.md)
-  StaticJsonDocument<512> doc;
+  // Use StaticJsonDocument for predictable memory (1024 bytes for expanded config)
+  StaticJsonDocument<1024> doc;
   DeserializationError error = deserializeJson(doc, file);
   file.close();
 
@@ -76,7 +89,7 @@ bool ConfigManager::load() {
 bool ConfigManager::save() {
   if (!_initialized) return false;
 
-  StaticJsonDocument<512> doc;
+  StaticJsonDocument<1024> doc;
   configToJson(doc);
 
   File file = LittleFS.open(CONFIG_FILE, "w");
@@ -119,8 +132,38 @@ void ConfigManager::setNightMode(uint8_t startHour, uint8_t endHour, uint8_t dim
 }
 
 void ConfigManager::setAnimationProfile(const String& profile) {
-  if (profile == "FULL" || profile == "MINIMAL") {
+  // Validate against allowed profiles
+  if (profile == "FULL" || profile == "MINIMAL" ||
+      profile == "SUBTLE" || profile == "DRAMATIC" || profile == "SILENT") {
     _config.animationProfile = profile;
+  }
+}
+
+void ConfigManager::setAnimationSpeed(uint8_t speed) {
+  // Clamp to valid range 50-200
+  if (speed < 50) speed = 50;
+  if (speed > 200) speed = 200;
+  _config.animationSpeed = speed;
+}
+
+void ConfigManager::setCrossfadeEnabled(bool enabled) {
+  _config.crossfadeEnabled = enabled;
+}
+
+void ConfigManager::setAntiPoison(bool enabled, uint16_t intervalMinutes) {
+  _config.antiPoisonEnabled = enabled;
+  // Clamp interval to valid range 15-1440
+  if (intervalMinutes < 15) intervalMinutes = 15;
+  if (intervalMinutes > 1440) intervalMinutes = 1440;
+  _config.antiPoisonIntervalMin = intervalMinutes;
+}
+
+void ConfigManager::setTubeProfile(uint8_t tubeIndex, const String& profile) {
+  if (tubeIndex >= TUBE_COUNT) return;
+  // Validate profile name (includes GLOBAL for per-tube)
+  if (profile == "FULL" || profile == "MINIMAL" || profile == "SUBTLE" ||
+      profile == "DRAMATIC" || profile == "SILENT" || profile == "GLOBAL") {
+    _config.tubeProfiles[tubeIndex] = profile;
   }
 }
 
@@ -141,7 +184,22 @@ void ConfigManager::configToJson(JsonDocument& doc) const {
   nightMode["endHour"] = _config.nightEndHour;
   nightMode["dim"] = _config.nightDim;
 
-  doc["animationProfile"] = _config.animationProfile;
+  // Animation settings (002-expanded-animations)
+  JsonObject animation = doc.createNestedObject("animation");
+  animation["globalProfile"] = _config.animationProfile;
+  animation["speed"] = _config.animationSpeed;
+  animation["crossfadeEnabled"] = _config.crossfadeEnabled;
+
+  // Per-tube profiles
+  JsonArray tubeProfiles = animation.createNestedArray("tubeProfiles");
+  for (uint8_t i = 0; i < TUBE_COUNT; i++) {
+    tubeProfiles.add(_config.tubeProfiles[i]);
+  }
+
+  // Anti-poisoning settings
+  JsonObject antiPoison = doc.createNestedObject("antiPoison");
+  antiPoison["enabled"] = _config.antiPoisonEnabled;
+  antiPoison["intervalMinutes"] = _config.antiPoisonIntervalMin;
 }
 
 bool ConfigManager::jsonToConfig(const JsonDocument& doc) {
@@ -163,8 +221,41 @@ bool ConfigManager::jsonToConfig(const JsonDocument& doc) {
     _config.nightDim = nm["dim"] | 128;
   }
 
-  // Animation profile
-  _config.animationProfile = doc["animationProfile"] | "FULL";
+  // Animation settings (002-expanded-animations)
+  // Support both old format (animationProfile at root) and new format (animation object)
+  if (doc.containsKey("animation")) {
+    JsonObjectConst anim = doc["animation"];
+    _config.animationProfile = anim["globalProfile"] | "FULL";
+    _config.animationSpeed = anim["speed"] | 100;
+    _config.crossfadeEnabled = anim["crossfadeEnabled"] | false;
+
+    // Per-tube profiles
+    if (anim.containsKey("tubeProfiles")) {
+      JsonArrayConst tubes = anim["tubeProfiles"];
+      for (size_t i = 0; i < tubes.size() && i < TUBE_COUNT; i++) {
+        _config.tubeProfiles[i] = tubes[i] | "GLOBAL";
+      }
+    }
+  } else {
+    // Legacy format: animationProfile at root
+    _config.animationProfile = doc["animationProfile"] | "FULL";
+    _config.animationSpeed = 100;
+    _config.crossfadeEnabled = false;
+    for (uint8_t i = 0; i < TUBE_COUNT; i++) {
+      _config.tubeProfiles[i] = "GLOBAL";
+    }
+  }
+
+  // Anti-poisoning settings
+  if (doc.containsKey("antiPoison")) {
+    JsonObjectConst ap = doc["antiPoison"];
+    _config.antiPoisonEnabled = ap["enabled"] | true;
+    _config.antiPoisonIntervalMin = ap["intervalMinutes"] | 60;
+  } else {
+    // Defaults if not present
+    _config.antiPoisonEnabled = true;
+    _config.antiPoisonIntervalMin = 60;
+  }
 
   return true;
 }

@@ -1,0 +1,349 @@
+# Expanded Animation System - HTTP API Contract
+# Feature: 002-expanded-animations
+# Date: 2026-01-08
+# Extends: ../../../nixie-clock.spec.yaml
+
+openapi: "3.0.3"
+info:
+  title: "Rothko Clock Animation API"
+  description: "HTTP endpoints for expanded animation system configuration"
+  version: "2.0.0"
+
+servers:
+  - url: "http://{clockIp}:80"
+    description: "Clock ESP8266 web server"
+    variables:
+      clockIp:
+        default: "192.168.1.100"
+
+paths:
+  /animation/profile:
+    get:
+      summary: "Get current animation profile configuration"
+      operationId: getAnimationProfile
+      responses:
+        "200":
+          description: "Current animation configuration"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnimationConfig"
+              example:
+                globalProfile: "FULL"
+                speed: 100
+                crossfadeEnabled: false
+                tubeProfiles: ["GLOBAL", "GLOBAL", "GLOBAL", "GLOBAL", "GLOBAL", "GLOBAL"]
+
+    post:
+      summary: "Set global animation profile"
+      operationId: setAnimationProfile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - profile
+              properties:
+                profile:
+                  $ref: "#/components/schemas/ProfileName"
+            example:
+              profile: "DRAMATIC"
+      responses:
+        "200":
+          description: "Profile updated"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusResponse"
+              example:
+                status: "OK"
+                profile: "DRAMATIC"
+        "400":
+          description: "Invalid profile name"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /animation/speed:
+    post:
+      summary: "Set animation speed multiplier"
+      operationId: setAnimationSpeed
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - speed
+              properties:
+                speed:
+                  type: integer
+                  minimum: 50
+                  maximum: 200
+                  description: "Speed as percentage (100 = normal)"
+            example:
+              speed: 150
+      responses:
+        "200":
+          description: "Speed updated"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusResponse"
+              example:
+                status: "OK"
+                speed: 150
+        "400":
+          description: "Speed out of range"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /animation/crossfade:
+    post:
+      summary: "Enable or disable crossfade transitions"
+      operationId: setCrossfade
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - enabled
+              properties:
+                enabled:
+                  type: boolean
+            example:
+              enabled: true
+      responses:
+        "200":
+          description: "Crossfade setting updated"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusResponse"
+              example:
+                status: "OK"
+                crossfadeEnabled: true
+
+  /animation/tube/{tubeIndex}:
+    post:
+      summary: "Set animation profile for specific tube"
+      operationId: setTubeProfile
+      parameters:
+        - name: tubeIndex
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 5
+          description: "Tube position (0=H10, 1=H1, 2=M10, 3=M1, 4=S10, 5=S1)"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - profile
+              properties:
+                profile:
+                  type: string
+                  enum: ["FULL", "MINIMAL", "SUBTLE", "DRAMATIC", "SILENT", "GLOBAL"]
+            example:
+              profile: "SUBTLE"
+      responses:
+        "200":
+          description: "Tube profile updated"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusResponse"
+              example:
+                status: "OK"
+                tube: 4
+                profile: "SUBTLE"
+        "400":
+          description: "Invalid tube index or profile"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /antipoison:
+    get:
+      summary: "Get anti-poisoning configuration"
+      operationId: getAntiPoison
+      responses:
+        "200":
+          description: "Current anti-poisoning configuration"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AntiPoisonConfig"
+              example:
+                enabled: true
+                intervalMinutes: 60
+                lastRunTime: "2026-01-08T14:30:00Z"
+
+    post:
+      summary: "Configure anti-poisoning routine"
+      operationId: setAntiPoison
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled:
+                  type: boolean
+                intervalMinutes:
+                  type: integer
+                  minimum: 15
+                  maximum: 1440
+            example:
+              enabled: true
+              intervalMinutes: 120
+      responses:
+        "200":
+          description: "Anti-poisoning configuration updated"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusResponse"
+              example:
+                status: "OK"
+                enabled: true
+                intervalMinutes: 120
+        "400":
+          description: "Invalid interval"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /antipoison/trigger:
+    post:
+      summary: "Manually trigger anti-poisoning routine"
+      operationId: triggerAntiPoison
+      responses:
+        "200":
+          description: "Anti-poisoning routine started"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusResponse"
+              example:
+                status: "OK"
+                message: "Anti-poisoning routine started"
+        "409":
+          description: "Routine already running"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: "Anti-poisoning routine already running"
+
+  /animation/status:
+    get:
+      summary: "Get full animation system status"
+      operationId: getAnimationStatus
+      description: "Returns complete animation state from AVR"
+      responses:
+        "200":
+          description: "Animation system status"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnimationStatus"
+              example:
+                profile: "FULL"
+                speed: 100
+                crossfadeEnabled: false
+                antiPoisonEnabled: true
+                antiPoisonInterval: 60
+                antiPoisonRunning: false
+                tubeProfiles: ["GLOBAL", "GLOBAL", "GLOBAL", "GLOBAL", "SUBTLE", "SUBTLE"]
+
+components:
+  schemas:
+    ProfileName:
+      type: string
+      enum: ["FULL", "MINIMAL", "SUBTLE", "DRAMATIC", "SILENT"]
+      description: "Animation profile name"
+
+    AnimationConfig:
+      type: object
+      properties:
+        globalProfile:
+          $ref: "#/components/schemas/ProfileName"
+        speed:
+          type: integer
+          minimum: 50
+          maximum: 200
+        crossfadeEnabled:
+          type: boolean
+        tubeProfiles:
+          type: array
+          items:
+            type: string
+            enum: ["FULL", "MINIMAL", "SUBTLE", "DRAMATIC", "SILENT", "GLOBAL"]
+          minItems: 6
+          maxItems: 6
+
+    AntiPoisonConfig:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+        intervalMinutes:
+          type: integer
+          minimum: 15
+          maximum: 1440
+        lastRunTime:
+          type: string
+          format: date-time
+          nullable: true
+
+    AnimationStatus:
+      type: object
+      properties:
+        profile:
+          $ref: "#/components/schemas/ProfileName"
+        speed:
+          type: integer
+        crossfadeEnabled:
+          type: boolean
+        antiPoisonEnabled:
+          type: boolean
+        antiPoisonInterval:
+          type: integer
+        antiPoisonRunning:
+          type: boolean
+        tubeProfiles:
+          type: array
+          items:
+            type: string
+
+    StatusResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: ["OK"]
+      additionalProperties: true
+
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
