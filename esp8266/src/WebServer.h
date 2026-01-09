@@ -31,6 +31,19 @@ private:
   void handlePostBrightness();
   void handlePostNightMode();
   void handlePostAnimation();
+
+  // Animation endpoints (002-expanded-animations: T012-T014)
+  void handleGetAnimationProfile();
+  void handlePostAnimationProfile();
+  void handleGetAnimationStatus();
+  void handlePostAnimationSpeed();
+  void handlePostAnimationCrossfade();
+  void handleGetAntiPoison();
+  void handlePostAntiPoison();
+  void handlePostAntiPoisonTrigger();
+  void handleGetTubeProfile();
+  void handlePostTubeProfile();
+
   void handleGetWiFiStatus();
   void handleGetWiFiScan();
   void handlePostWiFi();

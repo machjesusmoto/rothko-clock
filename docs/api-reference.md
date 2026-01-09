@@ -114,7 +114,7 @@ SET_NIGHT_MODE 22 6 128
 
 ### Animation Commands
 
-#### SET_ANIMATION
+#### SET_ANIMATION (Legacy)
 
 Set animation profile or trigger animations.
 
@@ -136,6 +136,191 @@ SET_ANIMATION FULL
 **Responses**:
 - `OK` - Mode accepted
 - `ERR UnknownAnim` - Invalid animation mode
+
+---
+
+#### SET_ANIM_PROFILE
+
+Set the global animation profile (expanded profiles).
+
+```
+SET_ANIM_PROFILE <profile>
+```
+
+| Profile | Value | Description |
+|---------|-------|-------------|
+| `FULL` | 0 | All animations enabled with maximum effects |
+| `MINIMAL` | 1 | Reduced animations for quieter display |
+| `SUBTLE` | 2 | Gentle, understated animations |
+| `DRAMATIC` | 3 | Bold, attention-grabbing animations |
+| `SILENT` | 4 | No animations, instant transitions |
+
+**Example**:
+```
+SET_ANIM_PROFILE DRAMATIC
+```
+
+**Responses**:
+- `OK` - Profile set successfully
+- `ERR BadProfile` - Invalid profile name
+
+---
+
+#### GET_ANIM_STATUS
+
+Get complete animation system state.
+
+```
+GET_ANIM_STATUS
+```
+
+**Response Format**:
+```
+ANIM PROFILE=0 SPEED=100 CROSSFADE=0 POISON=1 PINTERVAL=60 PRUNNING=0 TUBES=5,5,5,5,5,5
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| PROFILE | int | Global animation profile (0-4) |
+| SPEED | int | Animation speed percentage (50-200) |
+| CROSSFADE | int | Crossfade enabled flag (0/1) |
+| POISON | int | Anti-poisoning enabled flag (0/1) |
+| PINTERVAL | int | Anti-poisoning interval in minutes |
+| PRUNNING | int | Anti-poisoning routine currently running (0/1) |
+| TUBES | csv | Per-tube profile indices (0-5 for each of 6 tubes) |
+
+---
+
+#### SET_ANIM_SPEED
+
+Set animation speed as a percentage of normal speed.
+
+```
+SET_ANIM_SPEED <speed>
+```
+
+| Parameter | Type | Range | Description |
+|-----------|------|-------|-------------|
+| speed | int | 50-200 | Speed percentage (100=normal, 50=half, 200=double) |
+
+**Example**:
+```
+SET_ANIM_SPEED 150
+```
+
+**Responses**:
+- `OK` - Speed set successfully
+- `ERR BadArgs` - Speed out of range
+
+---
+
+#### SET_CROSSFADE
+
+Enable or disable crossfade digit transitions.
+
+```
+SET_CROSSFADE <enabled>
+```
+
+| Parameter | Type | Values | Description |
+|-----------|------|--------|-------------|
+| enabled | int | 0, 1 | 0=disabled, 1=enabled |
+
+**Example**:
+```
+SET_CROSSFADE 1
+```
+
+**Response**: `OK`
+
+**Behavior**:
+- When enabled, digit transitions use PWM fading between old and new values
+- Provides smoother, more elegant time updates
+- Slightly increases CPU usage
+
+---
+
+#### SET_ANTI_POISON
+
+Configure anti-cathode poisoning routine.
+
+```
+SET_ANTI_POISON <enabled> <intervalMinutes>
+```
+
+| Parameter | Type | Range | Description |
+|-----------|------|-------|-------------|
+| enabled | int | 0, 1 | Enable/disable the routine |
+| intervalMinutes | int | 10-1440 | Interval between cycles (minutes) |
+
+**Example** (enable every 30 minutes):
+```
+SET_ANTI_POISON 1 30
+```
+
+**Responses**:
+- `OK` - Configuration updated
+- `ERR BadArgs` - Invalid arguments
+
+**Behavior**:
+- Anti-poisoning cycles all digits 0-9 on each tube to prevent cathode deposits
+- Recommended interval: 30-60 minutes for active displays
+- The routine runs briefly and doesn't interrupt normal time display
+
+---
+
+#### TRIGGER_ANTI_POISON
+
+Manually trigger the anti-poisoning routine immediately.
+
+```
+TRIGGER_ANTI_POISON
+```
+
+**Response**: `OK`
+
+**Behavior**:
+- Starts the anti-poisoning cycle immediately
+- Does not affect scheduled interval timer
+- Useful for testing or manual maintenance
+
+---
+
+#### SET_TUBE_PROFILE
+
+Set animation profile for a specific tube.
+
+```
+SET_TUBE_PROFILE <tubeIndex> <profile>
+```
+
+| Parameter | Type | Range | Description |
+|-----------|------|-------|-------------|
+| tubeIndex | int | 0-5 | Tube position (0=H10, 1=H1, 2=M10, 3=M1, 4=S10, 5=S1) |
+| profile | string | FULL, MINIMAL, SUBTLE, DRAMATIC, SILENT, GLOBAL | Profile for this tube |
+
+**Tube Positions**:
+| Index | Position | Description |
+|-------|----------|-------------|
+| 0 | H10 | Hours tens digit |
+| 1 | H1 | Hours ones digit |
+| 2 | M10 | Minutes tens digit |
+| 3 | M1 | Minutes ones digit |
+| 4 | S10 | Seconds tens digit |
+| 5 | S1 | Seconds ones digit |
+
+**Example** (set seconds tubes to MINIMAL):
+```
+SET_TUBE_PROFILE 4 MINIMAL
+SET_TUBE_PROFILE 5 MINIMAL
+```
+
+**Responses**:
+- `OK` - Tube profile set
+- `ERR BadTube` - Invalid tube index
+- `ERR BadProfile` - Invalid profile name
+
+**Note**: Use `GLOBAL` to reset a tube to follow the global profile setting.
 
 ---
 
@@ -320,9 +505,9 @@ Content-Type: application/json
 
 ---
 
-### POST /animation
+### POST /animation (Legacy)
 
-Set animation profile.
+Set animation profile (legacy endpoint).
 
 **Request**:
 ```http
@@ -339,6 +524,313 @@ Content-Type: application/json
   "status": "OK",
   "mode": "FULL"
 }
+```
+
+---
+
+### Animation Profile Endpoints (002-expanded-animations)
+
+#### GET /animation/profile
+
+Get current animation profile and settings.
+
+**Request**:
+```http
+GET /animation/profile HTTP/1.1
+Host: 192.168.x.x
+```
+
+**Response**:
+```json
+{
+  "globalProfile": "FULL",
+  "speed": 100,
+  "crossfadeEnabled": false,
+  "tubeProfiles": ["GLOBAL", "GLOBAL", "GLOBAL", "GLOBAL", "GLOBAL", "GLOBAL"]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| globalProfile | string | Current global profile (FULL, MINIMAL, SUBTLE, DRAMATIC, SILENT) |
+| speed | int | Animation speed percentage (50-200) |
+| crossfadeEnabled | bool | Whether crossfade transitions are enabled |
+| tubeProfiles | array | Per-tube profile overrides (index 0-5) |
+
+---
+
+#### POST /animation/profile
+
+Set the global animation profile.
+
+**Request**:
+```http
+POST /animation/profile HTTP/1.1
+Host: 192.168.x.x
+Content-Type: application/json
+
+{"profile": "DRAMATIC"}
+```
+
+| Parameter | Type | Values | Description |
+|-----------|------|--------|-------------|
+| profile | string | FULL, MINIMAL, SUBTLE, DRAMATIC, SILENT | Animation profile |
+
+**Response**:
+```json
+{
+  "status": "ok",
+  "profile": "DRAMATIC"
+}
+```
+
+**Error Response**:
+```json
+{
+  "error": "Invalid profile"
+}
+```
+
+---
+
+#### GET /animation/status
+
+Get complete animation system state from AVR.
+
+**Request**:
+```http
+GET /animation/status HTTP/1.1
+Host: 192.168.x.x
+```
+
+**Response**:
+```json
+{
+  "globalProfile": "FULL",
+  "speed": 100,
+  "crossfadeEnabled": false,
+  "antiPoisonEnabled": true,
+  "antiPoisonInterval": 60,
+  "antiPoisonRunning": false,
+  "tubeProfiles": ["GLOBAL", "GLOBAL", "GLOBAL", "GLOBAL", "GLOBAL", "GLOBAL"]
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| globalProfile | string | Current global profile |
+| speed | int | Animation speed percentage |
+| crossfadeEnabled | bool | Crossfade enabled state |
+| antiPoisonEnabled | bool | Anti-poisoning routine enabled |
+| antiPoisonInterval | int | Anti-poisoning interval (minutes) |
+| antiPoisonRunning | bool | Anti-poisoning currently executing |
+| tubeProfiles | array | Per-tube profile settings |
+
+---
+
+#### POST /animation/speed
+
+Set animation speed as percentage of normal.
+
+**Request**:
+```http
+POST /animation/speed HTTP/1.1
+Host: 192.168.x.x
+Content-Type: application/json
+
+{"speed": 150}
+```
+
+| Parameter | Type | Range | Description |
+|-----------|------|-------|-------------|
+| speed | int | 50-200 | Speed percentage (100=normal) |
+
+**Response**:
+```json
+{
+  "status": "ok",
+  "speed": 150
+}
+```
+
+**Error Response** (speed out of range):
+```json
+{
+  "error": "Speed must be between 50 and 200"
+}
+```
+
+---
+
+#### POST /animation/crossfade
+
+Enable or disable crossfade digit transitions.
+
+**Request**:
+```http
+POST /animation/crossfade HTTP/1.1
+Host: 192.168.x.x
+Content-Type: application/json
+
+{"enabled": true}
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| enabled | bool | true to enable crossfade, false to disable |
+
+**Response**:
+```json
+{
+  "status": "ok",
+  "crossfadeEnabled": true
+}
+```
+
+---
+
+### Anti-Poisoning Endpoints
+
+#### GET /antipoison
+
+Get anti-poisoning configuration.
+
+**Request**:
+```http
+GET /antipoison HTTP/1.1
+Host: 192.168.x.x
+```
+
+**Response**:
+```json
+{
+  "enabled": true,
+  "intervalMinutes": 60
+}
+```
+
+---
+
+#### POST /antipoison
+
+Configure anti-poisoning routine.
+
+**Request**:
+```http
+POST /antipoison HTTP/1.1
+Host: 192.168.x.x
+Content-Type: application/json
+
+{
+  "enabled": true,
+  "intervalMinutes": 30
+}
+```
+
+| Parameter | Type | Range | Description |
+|-----------|------|-------|-------------|
+| enabled | bool | - | Enable/disable anti-poisoning |
+| intervalMinutes | int | 10-1440 | Interval between cycles |
+
+**Response**:
+```json
+{
+  "status": "ok",
+  "enabled": true,
+  "intervalMinutes": 30
+}
+```
+
+**Error Response** (interval out of range):
+```json
+{
+  "error": "Interval must be between 10 and 1440 minutes"
+}
+```
+
+---
+
+#### POST /antipoison/trigger
+
+Manually trigger anti-poisoning routine.
+
+**Request**:
+```http
+POST /antipoison/trigger HTTP/1.1
+Host: 192.168.x.x
+```
+
+**Response**:
+```json
+{
+  "status": "ok",
+  "message": "Anti-poisoning triggered"
+}
+```
+
+---
+
+### Per-Tube Profile Endpoints
+
+#### GET /animation/tube
+
+Get profile for a specific tube.
+
+**Request**:
+```http
+GET /animation/tube?tube=0 HTTP/1.1
+Host: 192.168.x.x
+```
+
+| Parameter | Type | Range | Description |
+|-----------|------|-------|-------------|
+| tube | int | 0-5 | Tube index |
+
+**Response**:
+```json
+{
+  "tube": 0,
+  "profile": "GLOBAL"
+}
+```
+
+---
+
+#### POST /animation/tube
+
+Set profile for a specific tube.
+
+**Request**:
+```http
+POST /animation/tube HTTP/1.1
+Host: 192.168.x.x
+Content-Type: application/json
+
+{
+  "tube": 0,
+  "profile": "DRAMATIC"
+}
+```
+
+| Parameter | Type | Range | Description |
+|-----------|------|-------|-------------|
+| tube | int | 0-5 | Tube index (0=H10, 1=H1, 2=M10, 3=M1, 4=S10, 5=S1) |
+| profile | string | FULL, MINIMAL, SUBTLE, DRAMATIC, SILENT, GLOBAL | Profile for this tube |
+
+**Response**:
+```json
+{
+  "status": "ok",
+  "tube": 0,
+  "profile": "DRAMATIC"
+}
+```
+
+**Error Responses**:
+```json
+{"error": "Missing tube parameter"}
+{"error": "Invalid tube index"}
+{"error": "Invalid profile"}
 ```
 
 ---
@@ -599,7 +1091,14 @@ Host: 192.168.x.x
 | `GET_TIME` | `GET_TIME` | Get current time |
 | `SET_BRIGHTNESS` | `SET_BRIGHTNESS 180` | Set brightness 0-255 |
 | `SET_NIGHT_MODE` | `SET_NIGHT_MODE 22 6 128` | Configure night dimming |
-| `SET_ANIMATION` | `SET_ANIMATION FULL` | Set animation profile |
+| `SET_ANIMATION` | `SET_ANIMATION FULL` | Set animation profile (legacy) |
+| `SET_ANIM_PROFILE` | `SET_ANIM_PROFILE DRAMATIC` | Set expanded profile |
+| `GET_ANIM_STATUS` | `GET_ANIM_STATUS` | Get animation system state |
+| `SET_ANIM_SPEED` | `SET_ANIM_SPEED 150` | Set animation speed % |
+| `SET_CROSSFADE` | `SET_CROSSFADE 1` | Enable/disable crossfade |
+| `SET_ANTI_POISON` | `SET_ANTI_POISON 1 30` | Configure anti-poisoning |
+| `TRIGGER_ANTI_POISON` | `TRIGGER_ANTI_POISON` | Trigger anti-poison now |
+| `SET_TUBE_PROFILE` | `SET_TUBE_PROFILE 0 SUBTLE` | Set per-tube profile |
 | `GET_STATUS` | `GET_STATUS` | Get full state |
 | `PING` | `PING` | Connectivity test |
 | `ARM` | `ARM` | Arm RTC sync |
@@ -614,7 +1113,17 @@ Host: 192.168.x.x
 | `/time` | GET | Current time (JSON) |
 | `/brightness` | POST | Set brightness |
 | `/nightmode` | POST | Configure night mode |
-| `/animation` | POST | Set animation profile |
+| `/animation` | POST | Set animation profile (legacy) |
+| `/animation/profile` | GET | Get animation profile & settings |
+| `/animation/profile` | POST | Set animation profile |
+| `/animation/status` | GET | Full animation state from AVR |
+| `/animation/speed` | POST | Set animation speed % |
+| `/animation/crossfade` | POST | Enable/disable crossfade |
+| `/animation/tube` | GET | Get per-tube profile |
+| `/animation/tube` | POST | Set per-tube profile |
+| `/antipoison` | GET | Get anti-poison config |
+| `/antipoison` | POST | Configure anti-poisoning |
+| `/antipoison/trigger` | POST | Trigger anti-poison |
 | `/update` | GET | Firmware update page |
 | `/update` | POST | Upload firmware |
 | `/update/status` | GET | OTA status (JSON) |
@@ -623,7 +1132,6 @@ Host: 192.168.x.x
 | `/wifi` | POST | Configure WiFi credentials |
 | `/config` | GET | Full configuration |
 | `/health` | GET | System diagnostics |
-| `/sync` | GET | NTP time sync |
 | `/reset` | POST | Factory reset |
 | `/reboot` | POST | Reboot device |
 
@@ -645,9 +1153,41 @@ curl -X POST -H "Content-Type: application/json" \
   -d '{"startHour": 22, "endHour": 6, "dim": 128}' \
   http://192.168.x.x/nightmode
 
-# Enable full animations
+# Enable full animations (legacy)
 curl -X POST -H "Content-Type: application/json" \
   -d '{"mode": "FULL"}' http://192.168.x.x/animation
+
+# Set animation profile to DRAMATIC
+curl -X POST -H "Content-Type: application/json" \
+  -d '{"profile": "DRAMATIC"}' http://192.168.x.x/animation/profile
+
+# Get full animation status from AVR
+curl http://192.168.x.x/animation/status
+
+# Set animation speed to 150%
+curl -X POST -H "Content-Type: application/json" \
+  -d '{"speed": 150}' http://192.168.x.x/animation/speed
+
+# Enable crossfade transitions
+curl -X POST -H "Content-Type: application/json" \
+  -d '{"enabled": true}' http://192.168.x.x/animation/crossfade
+
+# Configure anti-poisoning (every 30 minutes)
+curl -X POST -H "Content-Type: application/json" \
+  -d '{"enabled": true, "intervalMinutes": 30}' http://192.168.x.x/antipoison
+
+# Trigger anti-poisoning routine now
+curl -X POST http://192.168.x.x/antipoison/trigger
+
+# Set hours tubes to DRAMATIC, seconds to MINIMAL
+curl -X POST -H "Content-Type: application/json" \
+  -d '{"tube": 0, "profile": "DRAMATIC"}' http://192.168.x.x/animation/tube
+curl -X POST -H "Content-Type: application/json" \
+  -d '{"tube": 1, "profile": "DRAMATIC"}' http://192.168.x.x/animation/tube
+curl -X POST -H "Content-Type: application/json" \
+  -d '{"tube": 4, "profile": "MINIMAL"}' http://192.168.x.x/animation/tube
+curl -X POST -H "Content-Type: application/json" \
+  -d '{"tube": 5, "profile": "MINIMAL"}' http://192.168.x.x/animation/tube
 
 # Check firmware version
 curl http://192.168.x.x/update/status

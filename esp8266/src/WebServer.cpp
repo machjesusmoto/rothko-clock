@@ -209,6 +209,13 @@ void ClockWebServer::begin() {
   _server.on("/brightness", HTTP_OPTIONS, [this]() { handleOptions(); });
   _server.on("/nightmode", HTTP_OPTIONS, [this]() { handleOptions(); });
   _server.on("/animation", HTTP_OPTIONS, [this]() { handleOptions(); });
+  _server.on("/animation/profile", HTTP_OPTIONS, [this]() { handleOptions(); });
+  _server.on("/animation/status", HTTP_OPTIONS, [this]() { handleOptions(); });
+  _server.on("/animation/speed", HTTP_OPTIONS, [this]() { handleOptions(); });
+  _server.on("/animation/crossfade", HTTP_OPTIONS, [this]() { handleOptions(); });
+  _server.on("/antipoison", HTTP_OPTIONS, [this]() { handleOptions(); });
+  _server.on("/antipoison/trigger", HTTP_OPTIONS, [this]() { handleOptions(); });
+  _server.on("/animation/tube", HTTP_OPTIONS, [this]() { handleOptions(); });
   _server.on("/wifi", HTTP_OPTIONS, [this]() { handleOptions(); });
   _server.on("/wifi/status", HTTP_OPTIONS, [this]() { handleOptions(); });
   _server.on("/wifi/scan", HTTP_OPTIONS, [this]() { handleOptions(); });
@@ -237,6 +244,19 @@ void ClockWebServer::begin() {
   _server.on("/brightness", HTTP_POST, [this]() { handlePostBrightness(); });
   _server.on("/nightmode", HTTP_POST, [this]() { handlePostNightMode(); });
   _server.on("/animation", HTTP_POST, [this]() { handlePostAnimation(); });
+
+  // Animation endpoints (002-expanded-animations)
+  _server.on("/animation/profile", HTTP_GET, [this]() { handleGetAnimationProfile(); });
+  _server.on("/animation/profile", HTTP_POST, [this]() { handlePostAnimationProfile(); });
+  _server.on("/animation/status", HTTP_GET, [this]() { handleGetAnimationStatus(); });
+  _server.on("/animation/speed", HTTP_POST, [this]() { handlePostAnimationSpeed(); });
+  _server.on("/animation/crossfade", HTTP_POST, [this]() { handlePostAnimationCrossfade(); });
+  _server.on("/antipoison", HTTP_GET, [this]() { handleGetAntiPoison(); });
+  _server.on("/antipoison", HTTP_POST, [this]() { handlePostAntiPoison(); });
+  _server.on("/antipoison/trigger", HTTP_POST, [this]() { handlePostAntiPoisonTrigger(); });
+  _server.on("/animation/tube", HTTP_GET, [this]() { handleGetTubeProfile(); });
+  _server.on("/animation/tube", HTTP_POST, [this]() { handlePostTubeProfile(); });
+
   _server.on("/wifi/status", HTTP_GET, [this]() { handleGetWiFiStatus(); });
   _server.on("/wifi/scan", HTTP_GET, [this]() { handleGetWiFiScan(); });
   _server.on("/wifi", HTTP_POST, [this]() { handlePostWiFi(); });
@@ -1145,4 +1165,278 @@ void ClockWebServer::handleUpdateStatus() {
   String json;
   serializeJson(doc, json);
   sendJSON(200, json);
+}
+
+// ============================================================
+// Animation Endpoints (002-expanded-animations: T012-T014)
+// ============================================================
+
+// Profile name lookup
+static const char* profileNames[] = {"FULL", "MINIMAL", "SUBTLE", "DRAMATIC", "SILENT", "GLOBAL"};
+
+static const char* getProfileName(uint8_t index) {
+  if (index < 6) return profileNames[index];
+  return "UNKNOWN";
+}
+
+// GET /animation/profile - Current animation profile and settings
+void ClockWebServer::handleGetAnimationProfile() {
+  const ClockConfig& cfg = _config.getConfig();
+
+  StaticJsonDocument<384> doc;
+  doc["globalProfile"] = cfg.animationProfile;
+  doc["speed"] = cfg.animationSpeed;
+  doc["crossfadeEnabled"] = cfg.crossfadeEnabled;
+
+  JsonArray tubes = doc.createNestedArray("tubeProfiles");
+  for (uint8_t i = 0; i < 6; i++) {
+    tubes.add(cfg.tubeProfiles[i]);
+  }
+
+  String json;
+  serializeJson(doc, json);
+  sendJSON(200, json);
+}
+
+// POST /animation/profile - Set animation profile
+void ClockWebServer::handlePostAnimationProfile() {
+  if (!_server.hasArg("plain")) {
+    sendError(400, "Missing body");
+    return;
+  }
+
+  StaticJsonDocument<128> doc;
+  DeserializationError error = deserializeJson(doc, _server.arg("plain"));
+  if (error || !doc.containsKey("profile")) {
+    sendError(400, "Invalid JSON or missing 'profile'");
+    return;
+  }
+
+  String profile = doc["profile"].as<String>();
+  profile.toUpperCase();
+
+  // Validate profile name (GLOBAL not allowed for global setting)
+  if (profile != "FULL" && profile != "MINIMAL" && profile != "SUBTLE" &&
+      profile != "DRAMATIC" && profile != "SILENT") {
+    sendError(400, "Invalid profile. Use: FULL, MINIMAL, SUBTLE, DRAMATIC, SILENT");
+    return;
+  }
+
+  _config.setAnimationProfile(profile);
+  _config.save();
+
+  if (_bridge.setAnimationProfile(profile)) {
+    sendOK("Animation profile set to " + profile);
+  } else {
+    sendError(500, "AVR communication failed");
+  }
+}
+
+// GET /animation/status - Full animation status from AVR
+void ClockWebServer::handleGetAnimationStatus() {
+  AnimationStatus status = _bridge.getAnimationStatusParsed();
+
+  StaticJsonDocument<512> doc;
+  if (status.valid) {
+    doc["globalProfile"] = getProfileName(status.globalProfile);
+    doc["globalProfileIndex"] = status.globalProfile;
+    doc["speed"] = status.speed;
+    doc["crossfadeEnabled"] = status.crossfadeEnabled;
+    doc["antiPoisonEnabled"] = status.antiPoisonEnabled;
+    doc["antiPoisonInterval"] = status.antiPoisonInterval;
+    doc["antiPoisonRunning"] = status.antiPoisonRunning;
+
+    JsonArray tubes = doc.createNestedArray("tubeProfiles");
+    for (uint8_t i = 0; i < 6; i++) {
+      JsonObject tube = tubes.createNestedObject();
+      tube["index"] = i;
+      tube["profileIndex"] = status.tubeProfiles[i];
+      tube["profile"] = getProfileName(status.tubeProfiles[i]);
+    }
+
+    doc["connected"] = true;
+  } else {
+    doc["connected"] = false;
+    doc["error"] = "AVR not responding";
+  }
+
+  String json;
+  serializeJson(doc, json);
+  sendJSON(200, json);
+}
+
+// POST /animation/speed - Set animation speed
+void ClockWebServer::handlePostAnimationSpeed() {
+  if (!_server.hasArg("plain")) {
+    sendError(400, "Missing body");
+    return;
+  }
+
+  StaticJsonDocument<64> doc;
+  DeserializationError error = deserializeJson(doc, _server.arg("plain"));
+  if (error || !doc.containsKey("speed")) {
+    sendError(400, "Invalid JSON or missing 'speed'");
+    return;
+  }
+
+  int speed = doc["speed"];
+  if (speed < 50 || speed > 200) {
+    sendError(400, "Speed must be 50-200 (percentage)");
+    return;
+  }
+
+  _config.setAnimationSpeed((uint8_t)speed);
+  _config.save();
+
+  if (_bridge.setAnimationSpeed((uint8_t)speed)) {
+    sendOK("Animation speed set to " + String(speed) + "%");
+  } else {
+    sendError(500, "AVR communication failed");
+  }
+}
+
+// POST /animation/crossfade - Enable/disable crossfade
+void ClockWebServer::handlePostAnimationCrossfade() {
+  if (!_server.hasArg("plain")) {
+    sendError(400, "Missing body");
+    return;
+  }
+
+  StaticJsonDocument<64> doc;
+  DeserializationError error = deserializeJson(doc, _server.arg("plain"));
+  if (error || !doc.containsKey("enabled")) {
+    sendError(400, "Invalid JSON or missing 'enabled'");
+    return;
+  }
+
+  bool enabled = doc["enabled"];
+  _config.setCrossfadeEnabled(enabled);
+  _config.save();
+
+  if (_bridge.setCrossfade(enabled)) {
+    sendOK(enabled ? "Crossfade enabled" : "Crossfade disabled");
+  } else {
+    sendError(500, "AVR communication failed");
+  }
+}
+
+// GET /antipoison - Anti-poisoning configuration
+void ClockWebServer::handleGetAntiPoison() {
+  const ClockConfig& cfg = _config.getConfig();
+
+  StaticJsonDocument<128> doc;
+  doc["enabled"] = cfg.antiPoisonEnabled;
+  doc["intervalMinutes"] = cfg.antiPoisonIntervalMin;
+
+  String json;
+  serializeJson(doc, json);
+  sendJSON(200, json);
+}
+
+// POST /antipoison - Configure anti-poisoning
+void ClockWebServer::handlePostAntiPoison() {
+  if (!_server.hasArg("plain")) {
+    sendError(400, "Missing body");
+    return;
+  }
+
+  StaticJsonDocument<128> doc;
+  DeserializationError error = deserializeJson(doc, _server.arg("plain"));
+  if (error) {
+    sendError(400, "Invalid JSON");
+    return;
+  }
+
+  const ClockConfig& cfg = _config.getConfig();
+  bool enabled = doc["enabled"] | cfg.antiPoisonEnabled;
+  uint16_t interval = doc["intervalMinutes"] | cfg.antiPoisonIntervalMin;
+
+  if (interval < 15 || interval > 1440) {
+    sendError(400, "Interval must be 15-1440 minutes");
+    return;
+  }
+
+  _config.setAntiPoison(enabled, interval);
+  _config.save();
+
+  if (_bridge.setAntiPoison(enabled, interval)) {
+    sendOK("Anti-poisoning configured");
+  } else {
+    sendError(500, "AVR communication failed");
+  }
+}
+
+// POST /antipoison/trigger - Manually trigger anti-poisoning
+void ClockWebServer::handlePostAntiPoisonTrigger() {
+  if (_bridge.triggerAntiPoison()) {
+    sendOK("Anti-poisoning routine triggered");
+  } else {
+    // Could be already running or AVR not responding
+    sendError(409, "Anti-poisoning already running or AVR error");
+  }
+}
+
+// GET /animation/tube/{index} - Get tube profile (handled via query param)
+void ClockWebServer::handleGetTubeProfile() {
+  // This would require path parameter parsing - for simplicity, use query param
+  if (!_server.hasArg("tube")) {
+    sendError(400, "Missing 'tube' query parameter");
+    return;
+  }
+
+  int tubeIndex = _server.arg("tube").toInt();
+  if (tubeIndex < 0 || tubeIndex > 5) {
+    sendError(400, "Tube index must be 0-5");
+    return;
+  }
+
+  const ClockConfig& cfg = _config.getConfig();
+
+  StaticJsonDocument<64> doc;
+  doc["tube"] = tubeIndex;
+  doc["profile"] = cfg.tubeProfiles[tubeIndex];
+
+  String json;
+  serializeJson(doc, json);
+  sendJSON(200, json);
+}
+
+// POST /animation/tube - Set tube profile
+void ClockWebServer::handlePostTubeProfile() {
+  if (!_server.hasArg("plain")) {
+    sendError(400, "Missing body");
+    return;
+  }
+
+  StaticJsonDocument<128> doc;
+  DeserializationError error = deserializeJson(doc, _server.arg("plain"));
+  if (error || !doc.containsKey("tube") || !doc.containsKey("profile")) {
+    sendError(400, "Invalid JSON or missing 'tube'/'profile'");
+    return;
+  }
+
+  int tubeIndex = doc["tube"];
+  if (tubeIndex < 0 || tubeIndex > 5) {
+    sendError(400, "Tube index must be 0-5");
+    return;
+  }
+
+  String profile = doc["profile"].as<String>();
+  profile.toUpperCase();
+
+  // Validate profile name (GLOBAL is allowed for per-tube)
+  if (profile != "FULL" && profile != "MINIMAL" && profile != "SUBTLE" &&
+      profile != "DRAMATIC" && profile != "SILENT" && profile != "GLOBAL") {
+    sendError(400, "Invalid profile");
+    return;
+  }
+
+  _config.setTubeProfile((uint8_t)tubeIndex, profile);
+  _config.save();
+
+  if (_bridge.setTubeProfile((uint8_t)tubeIndex, profile)) {
+    sendOK("Tube " + String(tubeIndex) + " profile set to " + profile);
+  } else {
+    sendError(500, "AVR communication failed");
+  }
 }
