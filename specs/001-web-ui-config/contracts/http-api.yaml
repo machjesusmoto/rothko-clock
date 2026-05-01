@@ -1,0 +1,500 @@
+openapi: 3.1.0
+info:
+  title: Rothko Clock Web API
+  description: REST API for configuring the Rothko Nixie Clock via ESP8266
+  version: 1.0.0
+  contact:
+    name: Rothko Clock Project
+
+servers:
+  - url: http://{clockIP}
+    description: Clock on local network
+    variables:
+      clockIP:
+        default: "192.168.1.100"
+        description: Clock's IP address on local network
+  - url: http://192.168.4.1
+    description: Clock in AP setup mode
+
+paths:
+  /:
+    get:
+      summary: Web UI
+      description: Serves the main control page HTML
+      operationId: getWebUI
+      responses:
+        "200":
+          description: HTML control page
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /setup:
+    get:
+      summary: WiFi Setup Page
+      description: Serves the WiFi configuration page (captive portal)
+      operationId: getSetupPage
+      responses:
+        "200":
+          description: HTML setup page
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /status:
+    get:
+      summary: Get Clock Status
+      description: Returns current clock state from AVR via GET_STATUS command
+      operationId: getStatus
+      responses:
+        "200":
+          description: Raw AVR status string
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: "STATUS TIME=14:30:00 MODE=1 BR=180 NIGHT=0 NSTART=22 NEND=6 NDIM=128 PROFILE=0"
+        "504":
+          description: AVR communication timeout
+
+  /time:
+    get:
+      summary: Get Current Time
+      description: Returns current displayed time as JSON
+      operationId: getTime
+      responses:
+        "200":
+          description: Current time
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TimeResponse"
+
+  /sync:
+    get:
+      summary: Sync Time via NTP
+      description: Fetches time from NTP and sends SET_TIME to AVR
+      operationId: syncTime
+      responses:
+        "200":
+          description: Sync result
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: "Time synced: SET_TIME 2026 01 07 14 30 00\nOK"
+        "503":
+          description: NTP sync failed
+
+  /brightness:
+    post:
+      summary: Set Brightness
+      description: Sets display brightness via SET_BRIGHTNESS command
+      operationId: setBrightness
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BrightnessRequest"
+      responses:
+        "200":
+          description: Brightness updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BrightnessResponse"
+        "400":
+          description: Invalid brightness value
+
+  /nightmode:
+    post:
+      summary: Configure Night Mode
+      description: Sets night mode schedule via SET_NIGHT_MODE command
+      operationId: setNightMode
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NightModeRequest"
+      responses:
+        "200":
+          description: Night mode configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NightModeResponse"
+        "400":
+          description: Invalid night mode configuration
+
+  /animation:
+    post:
+      summary: Set Animation Profile
+      description: Sets animation profile or triggers demo via SET_ANIMATION command
+      operationId: setAnimation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AnimationRequest"
+      responses:
+        "200":
+          description: Animation mode set
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnimationResponse"
+        "400":
+          description: Invalid animation mode
+
+  /config:
+    get:
+      summary: Get Full Configuration
+      description: Returns all persisted configuration settings
+      operationId: getConfig
+      responses:
+        "200":
+          description: Current configuration
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Configuration"
+
+    post:
+      summary: Update Configuration
+      description: Updates and persists configuration settings
+      operationId: setConfig
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Configuration"
+      responses:
+        "200":
+          description: Configuration saved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfigResponse"
+        "400":
+          description: Invalid configuration
+
+  /wifi:
+    get:
+      summary: Get WiFi Status
+      description: Returns current WiFi connection state
+      operationId: getWifiStatus
+      responses:
+        "200":
+          description: WiFi status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WifiStatus"
+
+    post:
+      summary: Configure WiFi
+      description: Sets WiFi credentials and attempts connection
+      operationId: setWifi
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WifiCredentials"
+      responses:
+        "200":
+          description: WiFi configuration accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WifiConfigResponse"
+        "400":
+          description: Invalid credentials
+
+  /wifi/scan:
+    get:
+      summary: Scan WiFi Networks
+      description: Scans for available WiFi networks
+      operationId: scanWifi
+      responses:
+        "200":
+          description: List of available networks
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WifiScanResult"
+
+  /update:
+    get:
+      summary: Firmware Update Page
+      description: Serves the OTA firmware update page
+      operationId: getUpdatePage
+      responses:
+        "200":
+          description: HTML update page
+          content:
+            text/html:
+              schema:
+                type: string
+
+    post:
+      summary: Upload Firmware
+      description: Uploads and flashes new firmware via OTA
+      operationId: uploadFirmware
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                firmware:
+                  type: string
+                  format: binary
+                  description: Firmware binary file (.bin)
+      responses:
+        "200":
+          description: Update successful, rebooting
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateResponse"
+        "400":
+          description: Invalid firmware file
+        "500":
+          description: Update failed
+
+  /reset:
+    post:
+      summary: Factory Reset
+      description: Resets all settings to factory defaults
+      operationId: factoryReset
+      responses:
+        "200":
+          description: Reset complete
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "OK"
+                  message:
+                    type: string
+                    example: "Factory reset complete, rebooting"
+
+components:
+  schemas:
+    TimeResponse:
+      type: object
+      properties:
+        hour:
+          type: integer
+          minimum: 0
+          maximum: 23
+        minute:
+          type: integer
+          minimum: 0
+          maximum: 59
+        second:
+          type: integer
+          minimum: 0
+          maximum: 59
+      required: [hour, minute, second]
+
+    BrightnessRequest:
+      type: object
+      properties:
+        value:
+          type: integer
+          minimum: 0
+          maximum: 255
+          description: Brightness level (0=off, 255=max)
+      required: [value]
+
+    BrightnessResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          example: "OK"
+        value:
+          type: integer
+          minimum: 0
+          maximum: 255
+
+    NightModeRequest:
+      type: object
+      properties:
+        startHour:
+          type: integer
+          minimum: 0
+          maximum: 23
+          description: Hour when night mode activates
+        endHour:
+          type: integer
+          minimum: 0
+          maximum: 23
+          description: Hour when night mode deactivates
+        dim:
+          type: integer
+          minimum: 0
+          maximum: 255
+          description: Brightness multiplier (0=off, 255=no dimming)
+      required: [startHour, endHour, dim]
+
+    NightModeResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          example: "OK"
+        startHour:
+          type: integer
+        endHour:
+          type: integer
+        dim:
+          type: integer
+
+    AnimationRequest:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum: [FULL, MINIMAL, STARTUP_SLOT]
+          description: Animation profile or trigger
+      required: [mode]
+
+    AnimationResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          example: "OK"
+        mode:
+          type: string
+
+    Configuration:
+      type: object
+      properties:
+        wifi:
+          type: object
+          properties:
+            ssid:
+              type: string
+              maxLength: 32
+            password:
+              type: string
+              minLength: 8
+              maxLength: 63
+        brightness:
+          type: integer
+          minimum: 0
+          maximum: 255
+        nightMode:
+          type: object
+          properties:
+            startHour:
+              type: integer
+              minimum: 0
+              maximum: 23
+            endHour:
+              type: integer
+              minimum: 0
+              maximum: 23
+            dim:
+              type: integer
+              minimum: 0
+              maximum: 255
+        animationProfile:
+          type: string
+          enum: [FULL, MINIMAL]
+
+    ConfigResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          example: "OK"
+        message:
+          type: string
+          example: "Configuration saved"
+
+    WifiStatus:
+      type: object
+      properties:
+        stationConnected:
+          type: boolean
+        stationSSID:
+          type: string
+        stationIP:
+          type: string
+          format: ipv4
+        apActive:
+          type: boolean
+        apSSID:
+          type: string
+        apIP:
+          type: string
+          format: ipv4
+        rssi:
+          type: integer
+          description: Signal strength in dBm
+
+    WifiCredentials:
+      type: object
+      properties:
+        ssid:
+          type: string
+          maxLength: 32
+        password:
+          type: string
+          minLength: 8
+          maxLength: 63
+      required: [ssid, password]
+
+    WifiConfigResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          example: "OK"
+        message:
+          type: string
+          example: "Connecting to network..."
+
+    WifiScanResult:
+      type: object
+      properties:
+        networks:
+          type: array
+          items:
+            type: object
+            properties:
+              ssid:
+                type: string
+              rssi:
+                type: integer
+              encryption:
+                type: string
+                enum: [OPEN, WEP, WPA, WPA2, WPA_WPA2]
+
+    UpdateResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          example: "OK"
+        message:
+          type: string
+          example: "Update successful, rebooting..."
+        version:
+          type: string
+          description: New firmware version (if available)

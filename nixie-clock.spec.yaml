@@ -1,0 +1,809 @@
+specVersion: "1.0.0"
+name: "nixie-clock"
+description: "Networked Nixie clock: AVR display engine + ESP8266 bridge"
+version: "0.2.0"  # Expanded Animation System
+
+metadata:
+  owner: "Dylan"
+  project: "Nixie Clock Platform"
+  tags:
+    - nixie
+    - embedded
+    - esp8266
+    - atmega2560
+    - rtc
+    - animation
+    - timekeeping
+
+devices:
+  clock:
+    type: "nixie-clock"
+    description: >
+      Nixie clock system composed of:
+      - ATmega2560-based display engine (multiplexing, animations, commands)
+      - DS3231 RTC for timekeeping
+      - ESP8266 WiFi bridge for NTP sync and HTTP API
+    components:
+      avr:
+        role: "display-engine"
+        mcu: "ATmega2560"
+        transports:
+          - id: uart-to-esp
+            type: "uart"
+            baud: 115200
+            parity: "none"
+            dataBits: 8
+            stopBits: 1
+        responsibilities:
+          - multiplex Nixie tubes
+          - run startup and top-of-hour animations
+          - manage brightness and night mode
+          - read RTC time
+          - expose serial command API
+      rtc:
+        role: "time-source"
+        chip: "DS3231"
+        bus: "I2C"
+        pins:
+          sda: 20
+          scl: 21
+        responsibilities:
+          - maintain accurate wall-clock time
+          - provide time to AVR on 1s interval
+      esp8266:
+        role: "network-bridge"
+        mcu: "ESP8266"
+        transports:
+          - id: uart-to-avr
+            type: "uart"
+            baud: 115200
+            parity: "none"
+            dataBits: 8
+            stopBits: 1
+        responsibilities:
+          - connect to WiFi
+          - sync time via NTP
+          - send SET_TIME to AVR
+          - expose HTTP interface to clients
+          - proxy certain AVR commands (GET_STATUS, etc.)
+
+transports:
+  uart-avr-esp:
+    type: "uart"
+    from: "esp8266"
+    to: "avr"
+    baud: 115200
+    framing:
+      lineEnding: "\n"
+      encoding: "ascii"
+    protocol: "line-based-commands"
+
+protocols:
+  avrSerial:
+    description: "Line-based textual command protocol between ESP/host and AVR"
+    transport: "uart-avr-esp"
+    messageFormat:
+      type: "command-line"
+      pattern: "<VERB> [ARGS...]\\n"
+    commands:
+
+      SET_TIME:
+        description: "Set RTC and AVR time to a specific datetime."
+        syntax: "SET_TIME <year> <month> <day> <hour> <minute> <second>"
+        example: "SET_TIME 2026 01 05 20 51 11"
+        args:
+          - name: year
+            type: int
+            range: [2000, 2099]
+          - name: month
+            type: int
+            range: [1, 12]
+          - name: day
+            type: int
+            range: [1, 31]
+          - name: hour
+            type: int
+            range: [0, 23]
+          - name: minute
+            type: int
+            range: [0, 59]
+          - name: second
+            type: int
+            range: [0, 59]
+        responses:
+          - pattern: "OK"
+            meaning: "Time successfully adjusted and applied."
+          - pattern: "ERR BadArgs"
+            meaning: "Arguments malformed or out of range."
+
+      GET_TIME:
+        description: "Return the current displayed time from AVR."
+        syntax: "GET_TIME"
+        responses:
+          - pattern: "TIME <hour>:<minute>:<second>"
+            fields:
+              hour: int
+              minute: int
+              second: int
+
+      SET_BRIGHTNESS:
+        description: "Set global user brightness (0-255). Night mode scales this value."
+        syntax: "SET_BRIGHTNESS <value>"
+        args:
+          - name: value
+            type: int
+            range: [0, 255]
+        behavior:
+          - "Updates userBrightness."
+          - "Recomputes baseBrightness using current nightMode/nightModeDim."
+        responses:
+          - pattern: "OK"
+            meaning: "Brightness updated."
+
+      SET_NIGHT_MODE:
+        description: "Configure night mode window and dim factor."
+        syntax: "SET_NIGHT_MODE <startHour> <endHour> <dim>"
+        args:
+          - name: startHour
+            type: int
+            range: [0, 23]
+            description: "Hour when night mode becomes active."
+          - name: endHour
+            type: int
+            range: [0, 23]
+            description: "Hour when night mode ends."
+          - name: dim
+            type: int
+            range: [0, 255]
+            description: "Brightness scaling during night; 0=off, 255=no dimming."
+        behavior:
+          - "Night window supports ranges crossing midnight (e.g., 21-6)."
+          - "Recomputes baseBrightness if nightMode is currently active."
+        responses:
+          - pattern: "OK"
+            meaning: "Night mode configuration updated."
+          - pattern: "ERR BadArgs"
+            meaning: "Arguments malformed or out of range."
+
+      SET_ANIMATION:
+        description: "Adjust animation profile or trigger startup animation."
+        syntax: "SET_ANIMATION <mode>"
+        args:
+          - name: mode
+            type: enum
+            values:
+              STARTUP_SLOT: "Trigger startup slot-machine animation."
+              MINIMAL: "Set animation profile to minimal."
+              FULL: "Set animation profile to full."
+              SUBTLE: "Set animation profile to subtle (fades only, no slot-machine)."
+              DRAMATIC: "Set animation profile to dramatic (extended animations)."
+              SILENT: "Set animation profile to silent (instant changes, no animation)."
+        behavior:
+          - "STARTUP_SLOT resets startup animation state and enters MODE_STARTUP."
+          - "MINIMAL/FULL/SUBTLE/DRAMATIC/SILENT set currentAnimationProfile."
+        responses:
+          - pattern: "OK"
+            meaning: "Animation mode accepted."
+          - pattern: "ERR UnknownAnim"
+            meaning: "Unknown animation profile."
+
+      GET_STATUS:
+        description: "Return current state snapshot of the AVR (extended with animation fields)."
+        syntax: "GET_STATUS"
+        responses:
+          - pattern: "STATUS TIME=<HOUR>:<MINUTE>:<SECOND> MODE=<mode> BR=<brightness> NIGHT=<nightFlag> NSTART=<nightStart> NEND=<nightEnd> NDIM=<nightDim> PROFILE=<profile> SPEED=<speed> XFADE=<xfade> POISON=<poison>"
+            fields:
+              HOUR: int
+              MINUTE: int
+              SECOND: int
+              mode:
+                type: enum
+                mapping:
+                  0: "MODE_STARTUP"
+                  1: "MODE_NORMAL"
+                  2: "MODE_TOP_OF_HOUR"
+              brightness: int
+              nightFlag: int  # 0 or 1
+              nightStart: int
+              nightEnd: int
+              nightDim: int
+              profile:
+                type: enum
+                mapping:
+                  0: "ANIM_FULL"
+                  1: "ANIM_MINIMAL"
+                  2: "ANIM_SUBTLE"
+                  3: "ANIM_DRAMATIC"
+                  4: "ANIM_SILENT"
+              speed: int  # 50-200 (percentage)
+              xfade: int  # 0 or 1 (crossfade enabled)
+              poison: int  # 0 or 1 (anti-poison enabled)
+
+      PING:
+        description: "Connectivity check; no side effects."
+        syntax: "PING"
+        responses:
+          - pattern: "PONG"
+            meaning: "AVR reachable and responsive."
+
+      ARM:
+        description: "Arm RTC sync using FIRE and compile time."
+        syntax: "ARM"
+        behavior:
+          - "Sets rtcSyncArmed = true."
+        responses:
+          - pattern: "OK ARM"
+            meaning: "RTC sync armed."
+
+      FIRE:
+        description: "If armed, set RTC to compile time."
+        syntax: "FIRE"
+        behavior:
+          - "If rtcSyncArmed is true: adjusts RTC to compile time, prints confirmation."
+          - "If not armed: returns ERR NotArmed."
+        responses:
+          - pattern: "OK FIRE Setting RTC to compile time..."
+          - pattern: "OK FIRE DONE"
+          - pattern: "ERR NotArmed"
+
+      # ============================================================
+      # Expanded Animation System Commands (v0.2.0)
+      # ============================================================
+
+      SET_ANIM_SPEED:
+        description: "Set animation speed multiplier as percentage."
+        syntax: "SET_ANIM_SPEED <percent>"
+        args:
+          - name: percent
+            type: int
+            range: [50, 200]
+            description: "Speed percentage (50=0.5x, 100=normal, 200=2x)."
+        behavior:
+          - "Adjusts all animation timing by the given percentage."
+          - "100 is normal speed, 50 makes animations 2x slower, 200 makes them 2x faster."
+        responses:
+          - pattern: "OK"
+            meaning: "Speed updated."
+          - pattern: "ERR OutOfRange"
+            meaning: "Value outside 50-200."
+
+      SET_CROSSFADE:
+        description: "Enable or disable crossfade digit transitions."
+        syntax: "SET_CROSSFADE <enable>"
+        args:
+          - name: enable
+            type: int
+            values: [0, 1]
+            description: "0=disable, 1=enable crossfade transitions."
+        behavior:
+          - "When enabled, digit changes fade smoothly over 200-500ms."
+          - "When disabled, digit changes are instant."
+        responses:
+          - pattern: "OK"
+            meaning: "Crossfade setting updated."
+
+      SET_ANTI_POISON:
+        description: "Configure anti-cathode poisoning routine."
+        syntax: "SET_ANTI_POISON <enable> <intervalMinutes>"
+        args:
+          - name: enable
+            type: int
+            values: [0, 1]
+            description: "0=disable, 1=enable anti-poisoning."
+          - name: intervalMinutes
+            type: int
+            range: [15, 1440]
+            description: "Interval between runs in minutes (15 min to 24 hours)."
+        behavior:
+          - "When enabled, cycles all digits through each tube at the configured interval."
+          - "Prevents cathode deposits on unused digit elements."
+          - "Routine completes in under 10 seconds."
+        responses:
+          - pattern: "OK"
+            meaning: "Anti-poisoning configuration updated."
+          - pattern: "ERR OutOfRange"
+            meaning: "Interval outside 15-1440."
+
+      TRIGGER_ANTI_POISON:
+        description: "Manually trigger the anti-poisoning routine immediately."
+        syntax: "TRIGGER_ANTI_POISON"
+        behavior:
+          - "Starts digit cycling on all tubes immediately."
+          - "Uses minimum visible brightness to reduce distraction."
+          - "Waits for any current animation to complete before starting."
+        responses:
+          - pattern: "OK"
+            meaning: "Anti-poisoning routine started."
+          - pattern: "ERR AlreadyRunning"
+            meaning: "Routine is already in progress."
+
+      SET_TUBE_PROFILE:
+        description: "Set animation profile for a specific tube position."
+        syntax: "SET_TUBE_PROFILE <tubeIndex> <profile>"
+        args:
+          - name: tubeIndex
+            type: int
+            range: [0, 5]
+            description: "Tube position (0=H10, 1=H1, 2=M10, 3=M1, 4=S10, 5=S1)."
+          - name: profile
+            type: enum
+            values:
+              FULL: "Full animations for this tube."
+              MINIMAL: "Minimal animations for this tube."
+              SUBTLE: "Subtle animations for this tube."
+              DRAMATIC: "Dramatic animations for this tube."
+              SILENT: "No animations for this tube."
+              GLOBAL: "Use the global profile setting."
+        behavior:
+          - "Allows different animation profiles per tube position."
+          - "GLOBAL means use the global profile from SET_ANIMATION."
+        responses:
+          - pattern: "OK"
+            meaning: "Tube profile updated."
+          - pattern: "ERR BadTube"
+            meaning: "Invalid tube index (not 0-5)."
+          - pattern: "ERR UnknownProfile"
+            meaning: "Invalid profile name."
+
+      GET_ANIM_STATUS:
+        description: "Get complete animation system status."
+        syntax: "GET_ANIM_STATUS"
+        responses:
+          - pattern: "ANIM PROFILE=<p> SPEED=<s> CROSSFADE=<c> POISON=<e> PINTERVAL=<i> PRUNNING=<r> TUBES=<t0>,<t1>,<t2>,<t3>,<t4>,<t5>"
+            fields:
+              p:
+                type: int
+                description: "Global profile (0=FULL, 1=MINIMAL, 2=SUBTLE, 3=DRAMATIC, 4=SILENT)"
+              s:
+                type: int
+                description: "Speed percentage (50-200)"
+              c:
+                type: int
+                description: "Crossfade enabled (0/1)"
+              e:
+                type: int
+                description: "Anti-poison enabled (0/1)"
+              i:
+                type: int
+                description: "Anti-poison interval in minutes"
+              r:
+                type: int
+                description: "Anti-poison currently running (0/1)"
+              t0-t5:
+                type: int
+                description: "Per-tube profile (0-4 for profile, 5 for GLOBAL)"
+
+httpApi:
+  esp8266:
+    description: "HTTP interface exposed by ESP8266 to control and monitor clock"
+    basePath: "/"
+    port: 80
+    endpoints:
+
+      /status:
+        method: "GET"
+        description: >
+          Returns AVR status via GET_STATUS. ESP sends GET_STATUS over UART,
+          collects the response, and returns it to the HTTP client.
+        backend:
+          protocol: "avrSerial"
+          command: "GET_STATUS"
+        responses:
+          "200":
+            contentType: "text/plain"
+            bodyExample: |
+              STATUS TIME=20:51:16 MODE=1 BR=255 NIGHT=0 NSTART=21 NEND=6 NDIM=128 PROFILE=0
+            schema:
+              type: "string"
+              notes: "Raw AVR status line; client parses or shows as-is."
+
+      /sync:
+        method: "GET"
+        description: >
+          Syncs time via NTP (using configTime/localtime on ESP), then sends
+          SET_TIME to AVR. Returns both the SET_TIME command used and AVR response.
+        backend:
+          protocol: "avrSerial"
+          command: "SET_TIME"
+          source: "ESP NTP/local time"
+        responses:
+          "200":
+            contentType: "text/plain"
+            bodyExample: |
+              Time synced: SET_TIME 2026 01 05 20 51 11
+              OK
+            schema:
+              type: "string"
+              notes: "Human-readable summary + AVR response."
+
+      /brightness:
+        method: "POST"
+        description: "Set clock brightness via AVR SET_BRIGHTNESS."
+        request:
+          contentType: "application/json"
+          schema:
+            type: "object"
+            properties:
+              value:
+                type: "integer"
+                minimum: 0
+                maximum: 255
+        backend:
+          protocol: "avrSerial"
+          command: "SET_BRIGHTNESS"
+        responses:
+          "200":
+            contentType: "application/json"
+            schema:
+              type: "object"
+              properties:
+                status:
+                  type: "string"
+                  example: "OK"
+                value:
+                  type: "integer"
+            bodyExample: |
+              { "status": "OK", "value": 180 }
+
+      /nightmode:
+        method: "POST"
+        description: "Configure night mode window and dim via AVR SET_NIGHT_MODE."
+        request:
+          contentType: "application/json"
+          schema:
+            type: "object"
+            properties:
+              startHour:
+                type: "integer"
+                minimum: 0
+                maximum: 23
+              endHour:
+                type: "integer"
+                minimum: 0
+                maximum: 23
+              dim:
+                type: "integer"
+                minimum: 0
+                maximum: 255
+        backend:
+          protocol: "avrSerial"
+          command: "SET_NIGHT_MODE"
+        responses:
+          "200":
+            contentType: "application/json"
+            schema:
+              type: "object"
+              properties:
+                status:
+                  type: "string"
+                startHour:
+                  type: "integer"
+                endHour:
+                  type: "integer"
+                dim:
+                  type: "integer"
+            bodyExample: |
+              { "status": "OK", "startHour": 21, "endHour": 6, "dim": 128 }
+
+      /animation:
+        method: "POST"
+        description: "Set animation profile or trigger startup animation."
+        request:
+          contentType: "application/json"
+          schema:
+            type: "object"
+            properties:
+              mode:
+                type: "string"
+                enum: ["STARTUP_SLOT", "MINIMAL", "FULL", "SUBTLE", "DRAMATIC", "SILENT"]
+        backend:
+          protocol: "avrSerial"
+          command: "SET_ANIMATION"
+        responses:
+          "200":
+            contentType: "application/json"
+            schema:
+              type: "object"
+              properties:
+                status:
+                  type: "string"
+                mode:
+                  type: "string"
+            bodyExample: |
+              { "status": "OK", "mode": "DRAMATIC" }
+
+      # ============================================================
+      # Expanded Animation System Endpoints (v0.2.0)
+      # ============================================================
+
+      /animation/profile:
+        methods: ["GET", "POST"]
+        description: "Get or set animation profile configuration."
+        GET:
+          backend:
+            protocol: "avrSerial"
+            command: "GET_ANIM_STATUS"
+          responses:
+            "200":
+              contentType: "application/json"
+              schema:
+                type: "object"
+                properties:
+                  globalProfile:
+                    type: "string"
+                    enum: ["FULL", "MINIMAL", "SUBTLE", "DRAMATIC", "SILENT"]
+                  speed:
+                    type: "integer"
+                    minimum: 50
+                    maximum: 200
+                  crossfadeEnabled:
+                    type: "boolean"
+                  tubeProfiles:
+                    type: "array"
+                    items:
+                      type: "string"
+              bodyExample: |
+                { "globalProfile": "FULL", "speed": 100, "crossfadeEnabled": false, "tubeProfiles": ["GLOBAL", "GLOBAL", "GLOBAL", "GLOBAL", "GLOBAL", "GLOBAL"] }
+        POST:
+          request:
+            contentType: "application/json"
+            schema:
+              type: "object"
+              required: ["profile"]
+              properties:
+                profile:
+                  type: "string"
+                  enum: ["FULL", "MINIMAL", "SUBTLE", "DRAMATIC", "SILENT"]
+          backend:
+            protocol: "avrSerial"
+            command: "SET_ANIMATION"
+          responses:
+            "200":
+              contentType: "application/json"
+              bodyExample: |
+                { "status": "OK", "profile": "DRAMATIC" }
+
+      /animation/speed:
+        method: "POST"
+        description: "Set animation speed multiplier."
+        request:
+          contentType: "application/json"
+          schema:
+            type: "object"
+            required: ["speed"]
+            properties:
+              speed:
+                type: "integer"
+                minimum: 50
+                maximum: 200
+                description: "Speed as percentage (100 = normal)"
+        backend:
+          protocol: "avrSerial"
+          command: "SET_ANIM_SPEED"
+        responses:
+          "200":
+            contentType: "application/json"
+            bodyExample: |
+              { "status": "OK", "speed": 150 }
+
+      /animation/crossfade:
+        method: "POST"
+        description: "Enable or disable crossfade transitions."
+        request:
+          contentType: "application/json"
+          schema:
+            type: "object"
+            required: ["enabled"]
+            properties:
+              enabled:
+                type: "boolean"
+        backend:
+          protocol: "avrSerial"
+          command: "SET_CROSSFADE"
+        responses:
+          "200":
+            contentType: "application/json"
+            bodyExample: |
+              { "status": "OK", "crossfadeEnabled": true }
+
+      /animation/tube/{tubeIndex}:
+        method: "POST"
+        description: "Set animation profile for specific tube."
+        parameters:
+          - name: tubeIndex
+            in: path
+            type: "integer"
+            minimum: 0
+            maximum: 5
+            description: "Tube position (0=H10, 1=H1, 2=M10, 3=M1, 4=S10, 5=S1)"
+        request:
+          contentType: "application/json"
+          schema:
+            type: "object"
+            required: ["profile"]
+            properties:
+              profile:
+                type: "string"
+                enum: ["FULL", "MINIMAL", "SUBTLE", "DRAMATIC", "SILENT", "GLOBAL"]
+        backend:
+          protocol: "avrSerial"
+          command: "SET_TUBE_PROFILE"
+        responses:
+          "200":
+            contentType: "application/json"
+            bodyExample: |
+              { "status": "OK", "tube": 4, "profile": "SUBTLE" }
+
+      /animation/status:
+        method: "GET"
+        description: "Get complete animation system status."
+        backend:
+          protocol: "avrSerial"
+          command: "GET_ANIM_STATUS"
+        responses:
+          "200":
+            contentType: "application/json"
+            schema:
+              type: "object"
+              properties:
+                profile:
+                  type: "string"
+                speed:
+                  type: "integer"
+                crossfadeEnabled:
+                  type: "boolean"
+                antiPoisonEnabled:
+                  type: "boolean"
+                antiPoisonInterval:
+                  type: "integer"
+                antiPoisonRunning:
+                  type: "boolean"
+                tubeProfiles:
+                  type: "array"
+                  items:
+                    type: "string"
+            bodyExample: |
+              { "profile": "FULL", "speed": 100, "crossfadeEnabled": false, "antiPoisonEnabled": true, "antiPoisonInterval": 60, "antiPoisonRunning": false, "tubeProfiles": ["GLOBAL", "GLOBAL", "GLOBAL", "GLOBAL", "SUBTLE", "SUBTLE"] }
+
+      /antipoison:
+        methods: ["GET", "POST"]
+        description: "Get or configure anti-poisoning routine."
+        GET:
+          responses:
+            "200":
+              contentType: "application/json"
+              schema:
+                type: "object"
+                properties:
+                  enabled:
+                    type: "boolean"
+                  intervalMinutes:
+                    type: "integer"
+              bodyExample: |
+                { "enabled": true, "intervalMinutes": 60 }
+        POST:
+          request:
+            contentType: "application/json"
+            schema:
+              type: "object"
+              properties:
+                enabled:
+                  type: "boolean"
+                intervalMinutes:
+                  type: "integer"
+                  minimum: 15
+                  maximum: 1440
+          backend:
+            protocol: "avrSerial"
+            command: "SET_ANTI_POISON"
+          responses:
+            "200":
+              contentType: "application/json"
+              bodyExample: |
+                { "status": "OK", "enabled": true, "intervalMinutes": 120 }
+
+      /antipoison/trigger:
+        method: "POST"
+        description: "Manually trigger anti-poisoning routine."
+        backend:
+          protocol: "avrSerial"
+          command: "TRIGGER_ANTI_POISON"
+        responses:
+          "200":
+            contentType: "application/json"
+            bodyExample: |
+              { "status": "OK", "message": "Anti-poisoning routine started" }
+          "409":
+            contentType: "application/json"
+            bodyExample: |
+              { "error": "Anti-poisoning routine already running" }
+
+      /time:
+        method: "GET"
+        description: "Return current clock time (proxy AVR GET_TIME)."
+        backend:
+          protocol: "avrSerial"
+          command: "GET_TIME"
+        responses:
+          "200":
+            contentType: "application/json"
+            schema:
+              type: "object"
+              properties:
+                hour:
+                  type: "integer"
+                minute:
+                  type: "integer"
+                second:
+                  type: "integer"
+            bodyExample: |
+              { "hour": 20, "minute": 51, "second": 16 }
+
+config:
+  storage:
+    location: "esp8266-spiffs"
+    file: "/config.json"
+    schema:
+      type: "object"
+      properties:
+        wifi:
+          type: "object"
+          properties:
+            ssid:
+              type: "string"
+            password:
+              type: "string"
+        nightMode:
+          type: "object"
+          properties:
+            startHour:
+              type: "integer"
+              minimum: 0
+              maximum: 23
+            endHour:
+              type: "integer"
+              minimum: 0
+              maximum: 23
+            dim:
+              type: "integer"
+              minimum: 0
+              maximum: 255
+        brightness:
+          type: "integer"
+          minimum: 0
+          maximum: 255
+        animationProfile:
+          type: "string"
+          enum: ["FULL", "MINIMAL", "SUBTLE", "DRAMATIC", "SILENT"]
+        animationSpeed:
+          type: "integer"
+          minimum: 50
+          maximum: 200
+          default: 100
+          description: "Animation speed as percentage (100 = normal)"
+        crossfadeEnabled:
+          type: "boolean"
+          default: false
+          description: "Enable smooth crossfade digit transitions"
+        antiPoison:
+          type: "object"
+          properties:
+            enabled:
+              type: "boolean"
+              default: true
+              description: "Enable anti-cathode poisoning routine"
+            intervalMinutes:
+              type: "integer"
+              minimum: 15
+              maximum: 1440
+              default: 60
+              description: "Interval between anti-poisoning runs in minutes"
+        tubeProfiles:
+          type: "array"
+          items:
+            type: "string"
+            enum: ["FULL", "MINIMAL", "SUBTLE", "DRAMATIC", "SILENT", "GLOBAL"]
+          minItems: 6
+          maxItems: 6
+          default: ["GLOBAL", "GLOBAL", "GLOBAL", "GLOBAL", "GLOBAL", "GLOBAL"]
+          description: "Per-tube animation profiles (H10, H1, M10, M1, S10, S1)"
